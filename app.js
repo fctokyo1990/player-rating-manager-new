@@ -1,3 +1,4 @@
+
 'use strict';
 
 const DB_NAME = 'player-rating-manager-new-v1';
@@ -15,12 +16,17 @@ let state = {
   formations: [],
   lineupPatterns: [],
   liveMatch: null,
+  matchDraft: null,
   settings: {
     season: ''
   }
 };
 
 const $ = id => document.getElementById(id);
+
+// ========================================
+// 選手データ
+// ========================================
 
 function normalizePlayer(player, index) {
   return {
@@ -34,6 +40,10 @@ function normalizePlayer(player, index) {
     statsStartAt: player.statsStartAt || null
   };
 }
+
+// ========================================
+// IndexedDB
+// ========================================
 
 function openDB() {
   return new Promise((resolve, reject) => {
@@ -86,6 +96,10 @@ function saveState() {
   });
 }
 
+// ========================================
+// タブ切り替え
+// ========================================
+
 function switchTab(tab) {
   document.querySelectorAll('.tab').forEach(button => {
     button.classList.toggle('active', button.dataset.tab === tab);
@@ -95,6 +109,10 @@ function switchTab(tab) {
     view.classList.toggle('active', view.id === `view-${tab}`);
   });
 }
+
+// ========================================
+// 選手管理画面
+// ========================================
 
 function injectPlayerManagementUI() {
   const root = $('player-groups');
@@ -431,6 +449,10 @@ function makeButton(label, type, callback) {
   return button;
 }
 
+// ========================================
+// 選手の追加・編集
+// ========================================
+
 function openPlayerForm(player = null) {
   $('player-form').classList.remove('hidden');
   $('player-form-title').textContent =
@@ -509,6 +531,10 @@ async function savePlayer(event) {
   closePlayerForm();
   renderPlayers(currentStatus());
 }
+
+// ========================================
+// 退団・引退・削除・復元
+// ========================================
 
 async function retirePlayer(id) {
   const player = state.players.find(item => item.id === id);
@@ -661,12 +687,10 @@ async function restorePlayer(id) {
   renderPlayers('削除済み');
 }
 
-/*
- * 完全削除時の履歴整理。
- * 試合データ内の選手ID参照を再帰的に確認し、
- * 対象選手が関係するイベントを取り除く。
- * 試合そのものの記録・スコアは削除しない。
- */
+// ========================================
+// 完全削除時の履歴整理
+// ========================================
+
 function removePlayerReferences(value, playerId) {
   const referenceKeys = [
     'playerId',
@@ -738,6 +762,391 @@ async function permanentlyDeletePlayer(id) {
   alert('選手情報を完全に削除しました。');
 }
 
+// ========================================
+// 試合登録機能
+// ========================================
+
+// 大会ごとの節・ラウンド
+function getMatchStages(competition) {
+  if (['N1リーグ', 'N2リーグ', 'Sリーグ', 'Fリーグ'].includes(competition)) {
+    return Array.from({ length: 52 }, (_, i) => `${i + 1}節`);
+  }
+
+  if (competition === 'ジャパン杯') {
+    return ['1回戦', '2回戦', '準々決勝', '準決勝', '決勝'];
+  }
+
+  if (competition === 'アジアCT') {
+    return [
+      'リーグ戦 第1戦',
+      'リーグ戦 第2戦',
+      'リーグ戦 第3戦',
+      '決勝'
+    ];
+  }
+
+  if (competition === 'ワールドCC') {
+    return ['準々決勝', '準決勝', '決勝'];
+  }
+
+  return [];
+}
+
+// 在籍中の選手をポジション・背番号順で取得
+function getActivePlayers() {
+  return state.players
+    .filter(player => player.status === '在籍中')
+    .sort((a, b) => {
+      const positionOrder =
+        POSITIONS.indexOf(a.position) - POSITIONS.indexOf(b.position);
+
+      return positionOrder || a.jerseyNumber - b.jerseyNumber;
+    });
+}
+
+// 選手選択欄を作成
+function createPlayerSelect(selectedId = '', excludedIds = []) {
+  const select = document.createElement('select');
+  select.className = 'match-player-select';
+
+  const empty = document.createElement('option');
+  empty.value = '';
+  empty.textContent = '選手を選択';
+  select.appendChild(empty);
+
+  getActivePlayers().forEach(player => {
+    if (excludedIds.includes(player.id) && player.id !== selectedId) {
+      return;
+    }
+
+    const option = document.createElement('option');
+    option.value = player.id;
+    option.textContent =
+      `${player.position}　${player.jerseyNumber}　${player.name}`;
+
+    select.appendChild(option);
+  });
+
+  select.value = selectedId;
+  return select;
+}
+
+// 現在選択されている選手IDを取得
+function getMatchSelections() {
+  const starters = [
+    ...$('match-starters').querySelectorAll('select')
+  ].map(select => select.value);
+
+  const bench = [
+    ...$('match-bench').querySelectorAll('select')
+  ].map(select => select.value);
+
+  return { starters, bench };
+}
+
+// 選手の重複を防ぎながら選択欄を更新
+function refreshMatchSelects() {
+  const { starters, bench } = getMatchSelections();
+  const selectedIds = [...starters, ...bench].filter(Boolean);
+
+  $('match-starters').querySelectorAll('select').forEach((oldSelect, index) => {
+    const select = createPlayerSelect(
+      starters[index],
+      selectedIds
+    );
+
+    select.addEventListener('change', onMatchPlayerChange);
+    oldSelect.replaceWith(select);
+  });
+
+  $('match-bench').querySelectorAll('select').forEach((oldSelect, index) => {
+    const select = createPlayerSelect(
+      bench[index],
+      selectedIds
+    );
+
+    select.addEventListener('change', onMatchPlayerChange);
+    oldSelect.replaceWith(select);
+  });
+}
+
+function onMatchPlayerChange() {
+  refreshMatchSelects();
+  saveMatchDraft();
+}
+
+// スタメン11人の入力欄を作成
+function renderStarterSlots() {
+  const root = $('match-starters');
+  root.innerHTML = '';
+
+  for (let i = 0; i < 11; i++) {
+    const row = document.createElement('label');
+    row.className = 'match-player-row';
+    row.appendChild(document.createTextNode(`スタメン ${i + 1}`));
+
+    const select = createPlayerSelect();
+    select.addEventListener('change', onMatchPlayerChange);
+
+    row.appendChild(select);
+    root.appendChild(row);
+  }
+}
+
+// ベンチ選手の入力欄を追加
+function addBenchSlot(selectedId = '') {
+  const root = $('match-bench');
+
+  if (root.querySelectorAll('select').length >= 7) {
+    alert('ベンチは最大7人までです。');
+    return;
+  }
+
+  const row = document.createElement('div');
+  row.className = 'match-player-row match-bench-row';
+
+  const select = createPlayerSelect(selectedId);
+  select.addEventListener('change', onMatchPlayerChange);
+
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'small delete';
+  remove.textContent = '削除';
+
+  remove.addEventListener('click', () => {
+    row.remove();
+    refreshMatchSelects();
+    saveMatchDraft();
+  });
+
+  row.append(select, remove);
+  root.appendChild(row);
+}
+
+// 大会に合わせて節・ラウンドを更新
+function updateMatchStages(selectedStage = '') {
+  const competition = $('match-competition').value;
+  const stageSelect = $('match-stage');
+
+  stageSelect.innerHTML = '';
+
+  getMatchStages(competition).forEach(stage => {
+    const option = document.createElement('option');
+    option.value = stage;
+    option.textContent = stage;
+    stageSelect.appendChild(option);
+  });
+
+  if (
+    selectedStage &&
+    getMatchStages(competition).includes(selectedStage)
+  ) {
+    stageSelect.value = selectedStage;
+  }
+}
+
+// 入力途中の内容を保存
+function saveMatchDraft() {
+  const { starters, bench } = getMatchSelections();
+
+  state.matchDraft = {
+    competition: $('match-competition').value,
+    stage: $('match-stage').value,
+    opponent: $('match-opponent').value,
+    starters,
+    bench
+  };
+
+  saveState().catch(error => {
+    console.error('試合入力の保存に失敗しました:', error);
+  });
+}
+
+// 入力途中の内容を復元
+function restoreMatchDraft() {
+  const draft = state.matchDraft || {};
+
+  $('match-competition').value =
+    draft.competition || 'N1リーグ';
+
+  updateMatchStages(draft.stage || '');
+
+  $('match-opponent').value = draft.opponent || '';
+
+  renderStarterSlots();
+
+  const starters = Array.isArray(draft.starters)
+    ? draft.starters
+    : [];
+
+  const bench = Array.isArray(draft.bench)
+    ? draft.bench
+    : [];
+
+  const starterSelects = [
+    ...$('match-starters').querySelectorAll('select')
+  ];
+
+  starterSelects.forEach((select, index) => {
+    select.value = starters[index] || '';
+  });
+
+  $('match-bench').innerHTML = '';
+
+  bench.slice(0, 7).forEach(playerId => {
+    addBenchSlot(playerId);
+  });
+
+  refreshMatchSelects();
+}
+
+// 保存済み試合の一覧表示
+function renderSavedMatches() {
+  const root = $('match-saved-list');
+  root.innerHTML = '';
+
+  const heading = document.createElement('h3');
+  heading.textContent = '保存済みの試合';
+  root.appendChild(heading);
+
+  if (!state.matches.length) {
+    const empty = document.createElement('p');
+    empty.className = 'empty-state';
+    empty.textContent = 'まだ試合が登録されていません。';
+    root.appendChild(empty);
+    return;
+  }
+
+  [...state.matches]
+    .sort((a, b) =>
+      new Date(b.createdAt || 0) - new Date(a.createdAt || 0)
+    )
+    .forEach(match => {
+      const panel = document.createElement('div');
+      panel.className = 'panel';
+
+      const title = document.createElement('strong');
+      title.textContent =
+        `${match.competition}　${match.stage}`;
+
+      const opponent = document.createElement('p');
+      opponent.textContent = `対戦相手：${match.opponent}`;
+
+      const members = document.createElement('p');
+      members.textContent =
+        `スタメン ${match.starters.length}人 ／ ベンチ ${match.bench.length}人`;
+
+      panel.append(title, opponent, members);
+      root.appendChild(panel);
+    });
+}
+
+// 試合情報を保存
+async function saveMatch() {
+  const competition = $('match-competition').value;
+  const stage = $('match-stage').value;
+  const opponent = $('match-opponent').value.trim();
+
+  const { starters, bench } = getMatchSelections();
+
+  if (!opponent) {
+    alert('対戦相手を入力してください。');
+    return;
+  }
+
+  if (starters.length !== 11 || starters.some(id => !id)) {
+    alert('スタメン11人をすべて選択してください。');
+    return;
+  }
+
+  if (new Set([...starters, ...bench]).size !==
+      starters.length + bench.length) {
+    alert('同じ選手を重複して登録することはできません。');
+    return;
+  }
+
+  const activeIds = new Set(getActivePlayers().map(player => player.id));
+
+  if ([...starters, ...bench].some(id => !activeIds.has(id))) {
+    alert('在籍中ではない選手が含まれています。選択し直してください。');
+    refreshMatchSelects();
+    return;
+  }
+
+  const makeSnapshot = id => {
+    const player = state.players.find(item => item.id === id);
+
+    return {
+      playerId: player.id,
+      name: player.name,
+      jerseyNumber: player.jerseyNumber,
+      position: player.position
+    };
+  };
+
+  const match = {
+    id: crypto.randomUUID(),
+    competition,
+    stage,
+    opponent,
+    starters: starters.map(makeSnapshot),
+    bench: bench.filter(Boolean).map(makeSnapshot),
+    createdAt: new Date().toISOString(),
+    status: 'メンバー登録済み'
+  };
+
+  state.matches.push(match);
+
+  state.matchDraft = {
+    competition,
+    stage,
+    opponent: '',
+    starters: [],
+    bench: []
+  };
+
+  try {
+    await saveState();
+
+    $('match-opponent').value = '';
+    renderStarterSlots();
+    $('match-bench').innerHTML = '';
+    renderSavedMatches();
+
+    alert('試合情報を保存しました。');
+  } catch (error) {
+    state.matches = state.matches.filter(item => item.id !== match.id);
+    alert('保存に失敗しました。もう一度お試しください。');
+    console.error(error);
+  }
+}
+
+// 試合登録画面の初期化
+function initMatchModule() {
+  $('match-competition').addEventListener('change', () => {
+    updateMatchStages();
+    saveMatchDraft();
+  });
+
+  $('match-stage').addEventListener('change', saveMatchDraft);
+
+  $('match-opponent').addEventListener('input', saveMatchDraft);
+
+  $('match-add-bench').addEventListener('click', () => {
+    addBenchSlot();
+    saveMatchDraft();
+  });
+
+  $('match-save').addEventListener('click', saveMatch);
+
+  restoreMatchDraft();
+  renderSavedMatches();
+}
+
+// ========================================
+// バックアップ
+// ========================================
+
 function exportBackup() {
   const payload = {
     app: 'player-rating-manager-new',
@@ -797,6 +1206,7 @@ async function importBackup() {
       lineupPatterns: Array.isArray(parsed.data.lineupPatterns)
         ? parsed.data.lineupPatterns : [],
       liveMatch: parsed.data.liveMatch || null,
+      matchDraft: parsed.data.matchDraft || null,
       settings: {
         season: parsed.data.settings?.season || ''
       },
@@ -807,12 +1217,18 @@ async function importBackup() {
 
     $('current-season').value = state.settings.season;
     renderPlayers('在籍中');
+    restoreMatchDraft();
+    renderSavedMatches();
 
     alert('バックアップを復元しました。');
   } catch (error) {
     alert(`復元できませんでした。\n${error.message}`);
   }
 }
+
+// ========================================
+// イベント登録
+// ========================================
 
 function bindEvents() {
   document.querySelectorAll('.tab').forEach(button => {
@@ -827,6 +1243,10 @@ function bindEvents() {
   $('export-backup').addEventListener('click', exportBackup);
   $('import-backup').addEventListener('click', importBackup);
 }
+
+// ========================================
+// アプリ初期化
+// ========================================
 
 async function init() {
   try {
@@ -843,6 +1263,7 @@ async function init() {
         formations: saved.formations || [],
         lineupPatterns: saved.lineupPatterns || [],
         liveMatch: saved.liveMatch || null,
+        matchDraft: saved.matchDraft || null,
         settings: {
           season: saved.settings?.season || ''
         },
@@ -853,6 +1274,7 @@ async function init() {
     injectPlayerManagementUI();
     bindEvents();
     renderPlayers('在籍中');
+    initMatchModule();
 
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('./sw.js')
