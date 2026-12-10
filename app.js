@@ -1,3 +1,4 @@
+
 'use strict';
 
 const DB_NAME = 'player-rating-manager-new-v1';
@@ -48,6 +49,15 @@ function normalizePlayer(player, index) {
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
+}
+
+function makeButton(label, type, callback) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = `small ${type}`;
+  button.textContent = label;
+  button.addEventListener('click', callback);
+  return button;
 }
 
 // ========================================
@@ -116,6 +126,10 @@ function switchTab(tab) {
   document.querySelectorAll('.view').forEach(view => {
     view.classList.toggle('active', view.id === `view-${tab}`);
   });
+
+  if (tab === 'ranking') {
+    renderRanking();
+  }
 }
 
 // ========================================
@@ -349,15 +363,6 @@ function createPlayerRow(player, status) {
 
   row.append(number, main, actions);
   return row;
-}
-
-function makeButton(label, type, callback) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = `small ${type}`;
-  button.textContent = label;
-  button.addEventListener('click', callback);
-  return button;
 }
 
 // ========================================
@@ -892,7 +897,7 @@ function injectLiveMatchUI() {
 }
 
 // ========================================
-// 試合後評価画面の追加
+// 試合後評価画面
 // ========================================
 
 function injectPostMatchUI() {
@@ -1182,6 +1187,7 @@ async function confirmPlayerRatings(matchId) {
 
   $('post-match-panel').classList.add('hidden');
   renderSavedMatches();
+  renderRanking();
 
   alert('選手評価を確定しました。');
 }
@@ -2047,6 +2053,631 @@ function initMatchModule() {
 }
 
 // ========================================
+// 個人成績・ランキング機能
+// ========================================
+
+function injectRankingUI() {
+  let tabButton = document.querySelector('.tab[data-tab="ranking"]');
+  let view = $('view-ranking');
+
+  if (!view) {
+    view = document.createElement('section');
+    view.id = 'view-ranking';
+    view.className = 'view';
+
+    const existingView = document.querySelector('.view');
+    if (existingView?.parentElement) {
+      existingView.parentElement.appendChild(view);
+    } else {
+      document.body.appendChild(view);
+    }
+  }
+
+  if (!tabButton) {
+    const firstTab = document.querySelector('.tab');
+    const tabContainer = firstTab?.parentElement;
+
+    if (tabContainer) {
+      tabButton = document.createElement('button');
+      tabButton.type = 'button';
+      tabButton.className = 'tab';
+      tabButton.dataset.tab = 'ranking';
+      tabButton.textContent = 'ランキング';
+      tabContainer.appendChild(tabButton);
+      tabButton.addEventListener('click', () => switchTab('ranking'));
+    }
+  }
+
+  if (!$('ranking-style')) {
+    const style = document.createElement('style');
+    style.id = 'ranking-style';
+    style.textContent = `
+      #view-ranking {padding-bottom:24px}
+      .ranking-wrap {padding:12px 0}
+      .ranking-heading {
+        font-size:19px;font-weight:800;margin:8px 0 14px;
+      }
+      .ranking-section {
+        background:white;border:1px solid #e0e8e1;
+        border-radius:12px;padding:12px;margin:12px 0;
+      }
+      .ranking-tabs {
+        display:grid;grid-template-columns:repeat(3,1fr);
+        gap:5px;background:#e7eee8;padding:5px;border-radius:10px;
+        margin:12px 0;
+      }
+      .ranking-tabs button {
+        background:transparent;color:#496052;padding:10px 3px;
+        font-size:12px;
+      }
+      .ranking-tabs button.active {
+        background:white;color:#14532d;font-weight:700;
+      }
+      .ranking-row {
+        display:grid;grid-template-columns:32px 1fr auto;
+        gap:8px;align-items:center;padding:11px 4px;
+        border-bottom:1px solid #edf0ed;cursor:pointer;
+      }
+      .ranking-row:last-child {border-bottom:0}
+      .ranking-rank {font-weight:800;text-align:center;color:#496052}
+      .ranking-player-name {font-weight:700}
+      .ranking-player-meta {font-size:11px;color:#718076;margin-top:3px}
+      .ranking-value {font-weight:800;font-size:17px;text-align:right}
+      .ranking-empty {
+        text-align:center;padding:22px 8px;color:#718076;font-size:13px;
+      }
+      .player-detail-back {margin-bottom:12px}
+      .player-detail-header {
+        background:#173d2a;color:white;border-radius:14px;
+        padding:17px;margin-bottom:12px;
+      }
+      .player-detail-name {font-size:21px;font-weight:800}
+      .player-detail-meta {font-size:12px;opacity:.85;margin-top:5px}
+      .player-stat-grid {
+        display:grid;grid-template-columns:repeat(2,1fr);
+        gap:8px;margin:12px 0;
+      }
+      .player-stat-box {
+        background:#f0f5f1;border-radius:10px;padding:12px;
+      }
+      .player-stat-label {font-size:11px;color:#647568}
+      .player-stat-value {font-size:21px;font-weight:800;margin-top:4px}
+      .player-detail-match {
+        border-bottom:1px solid #edf0ed;padding:11px 0;
+      }
+      .player-detail-match-title {font-weight:700;font-size:13px}
+      .player-detail-match-meta {
+        color:#718076;font-size:11px;margin-top:4px;
+      }
+      .player-detail-match-stats {
+        font-size:12px;margin-top:6px;line-height:1.7;
+      }
+      .player-detail-competition {
+        padding:10px 0;border-bottom:1px solid #edf0ed;
+      }
+      .player-detail-competition:last-child {border-bottom:0}
+      .player-detail-competition strong {display:block;margin-bottom:5px}
+      .ranking-filter-note {font-size:11px;color:#718076;margin:6px 0}
+    `;
+    document.head.appendChild(style);
+  }
+
+  if (!$('ranking-content')) {
+    const content = document.createElement('div');
+    content.id = 'ranking-content';
+    content.className = 'ranking-wrap';
+    view.appendChild(content);
+  }
+}
+
+// 評価確定済みの試合だけを集計対象にする
+function getConfirmedMatches() {
+  return state.matches.filter(match =>
+    match.status === '試合終了' &&
+    Array.isArray(match.ratings) &&
+    match.ratings.length > 0
+  );
+}
+
+function createEmptyStats(playerId, name, jerseyNumber, position) {
+  return {
+    playerId,
+    name,
+    jerseyNumber,
+    position,
+    appearances: 0,
+    ratedAppearances: 0,
+    ratingTotal: 0,
+    ratingCount: 0,
+    ratingNoneCount: 0,
+    goals: 0,
+    assists: 0,
+    attack: 0,
+    defense: 0,
+    mistakes: 0,
+    matches: [],
+    competitions: {}
+  };
+}
+
+function addStatsValue(target, source) {
+  target.appearances++;
+  target.goals += Number(source.goals) || 0;
+  target.assists += Number(source.assists) || 0;
+  target.attack += Number(source.attack) || 0;
+  target.defense += Number(source.defense) || 0;
+  target.mistakes += Number(source.mistakes) || 0;
+}
+
+function getPlayerStatistics() {
+  const result = new Map();
+  const confirmedMatches = getConfirmedMatches();
+
+  confirmedMatches.forEach(match => {
+    const livePlayers = match.liveData?.players || [];
+    const ratings = match.ratings || [];
+
+    ratings.forEach(rating => {
+      const playerId = rating.playerId;
+      if (!playerId) return;
+
+      const currentPlayer = state.players.find(player =>
+        player.id === playerId
+      );
+
+      // 復元時に設定した日時より前の試合成績は除外
+      if (currentPlayer?.statsStartAt) {
+        const matchDate = match.finishedAt || match.createdAt || '';
+        if (matchDate && matchDate <= currentPlayer.statsStartAt) return;
+      }
+
+      const livePlayer = livePlayers.find(player =>
+        player.playerId === playerId
+      );
+
+      if (!livePlayer) return;
+
+      let stats = result.get(playerId);
+
+      if (!stats) {
+        stats = createEmptyStats(
+          playerId,
+          rating.name || livePlayer.name,
+          rating.jerseyNumber ?? livePlayer.jerseyNumber,
+          rating.position || livePlayer.position
+        );
+        result.set(playerId, stats);
+      }
+
+      // 試合時点の情報を使う
+      stats.name = rating.name || livePlayer.name || stats.name;
+      stats.jerseyNumber =
+        rating.jerseyNumber ?? livePlayer.jerseyNumber ?? stats.jerseyNumber;
+      stats.position = rating.position || livePlayer.position || stats.position;
+
+      addStatsValue(stats, livePlayer);
+
+      if (rating.ratingNone || rating.rating === null ||
+          rating.rating === undefined) {
+        stats.ratingNoneCount++;
+      } else {
+        const numericRating = Number(rating.rating);
+        if (Number.isFinite(numericRating)) {
+          stats.ratingTotal += numericRating;
+          stats.ratingCount++;
+          stats.ratedAppearances++;
+        }
+      }
+
+      const competitionName = match.competition || '大会未設定';
+
+      if (!stats.competitions[competitionName]) {
+        stats.competitions[competitionName] = createEmptyStats(
+          playerId,
+          stats.name,
+          stats.jerseyNumber,
+          stats.position
+        );
+      }
+
+      const competitionStats = stats.competitions[competitionName];
+      addStatsValue(competitionStats, livePlayer);
+
+      if (rating.ratingNone || rating.rating === null ||
+          rating.rating === undefined) {
+        competitionStats.ratingNoneCount++;
+      } else {
+        const numericRating = Number(rating.rating);
+        if (Number.isFinite(numericRating)) {
+          competitionStats.ratingTotal += numericRating;
+          competitionStats.ratingCount++;
+          competitionStats.ratedAppearances++;
+        }
+      }
+
+      stats.matches.push({
+        matchId: match.id,
+        date: match.finishedAt || match.createdAt || '',
+        competition: match.competition || '大会未設定',
+        stage: match.stage || '',
+        opponent: match.opponent || '',
+        score: match.score || { own: 0, opponent: 0 },
+        status: rating.status || livePlayer.status || '',
+        rating: rating.ratingNone ? null : rating.rating,
+        ratingNone: Boolean(rating.ratingNone),
+        goals: Number(livePlayer.goals) || 0,
+        assists: Number(livePlayer.assists) || 0,
+        attack: Number(livePlayer.attack) || 0,
+        defense: Number(livePlayer.defense) || 0,
+        mistakes: Number(livePlayer.mistakes) || 0
+      });
+    });
+  });
+
+  result.forEach(stats => {
+    stats.matches.sort((a, b) =>
+      new Date(b.date || 0) - new Date(a.date || 0)
+    );
+  });
+
+  return result;
+}
+
+function averageRating(stats) {
+  if (!stats || stats.ratingCount === 0) return null;
+  return stats.ratingTotal / stats.ratingCount;
+}
+
+function formatAverage(value) {
+  return value === null ? '－' : value.toFixed(2);
+}
+
+function renderRanking() {
+  const root = $('ranking-content');
+  if (!root) return;
+
+  root.innerHTML = '';
+
+  const statsMap = getPlayerStatistics();
+  const allStats = [...statsMap.values()];
+
+  const heading = document.createElement('div');
+  heading.className = 'ranking-heading';
+  heading.textContent = '個人成績・ランキング';
+  root.appendChild(heading);
+
+  const note = document.createElement('p');
+  note.className = 'ranking-filter-note';
+  note.textContent =
+    '試合後の選手評価を確定した試合のみ集計しています。評価なしの選手も出場記録・得点・アシストなどは集計されます。';
+  root.appendChild(note);
+
+  const rankingSection = document.createElement('div');
+  rankingSection.className = 'ranking-section';
+
+  const tabs = document.createElement('div');
+  tabs.className = 'ranking-tabs';
+
+  const list = document.createElement('div');
+  list.id = 'ranking-list';
+
+  const categories = [
+    { key: 'average', label: '平均評価' },
+    { key: 'goals', label: '得点' },
+    { key: 'assists', label: 'アシスト' }
+  ];
+
+  let selectedCategory = 'average';
+
+  function drawCategory() {
+    tabs.querySelectorAll('button').forEach(button => {
+      button.classList.toggle(
+        'active',
+        button.dataset.category === selectedCategory
+      );
+    });
+
+    list.innerHTML = '';
+
+    let sorted = [...allStats];
+
+    if (selectedCategory === 'average') {
+      sorted = sorted
+        .filter(stats => stats.ratingCount > 0)
+        .sort((a, b) =>
+          averageRating(b) - averageRating(a) ||
+          b.appearances - a.appearances ||
+          a.jerseyNumber - b.jerseyNumber
+        );
+    } else if (selectedCategory === 'goals') {
+      sorted = sorted.sort((a, b) =>
+        b.goals - a.goals ||
+        b.appearances - a.appearances ||
+        a.jerseyNumber - b.jerseyNumber
+      );
+    } else {
+      sorted = sorted.sort((a, b) =>
+        b.assists - a.assists ||
+        b.appearances - a.appearances ||
+        a.jerseyNumber - b.jerseyNumber
+      );
+    }
+
+    if (!sorted.length) {
+      const empty = document.createElement('div');
+      empty.className = 'ranking-empty';
+      empty.textContent = '集計できる成績がありません。';
+      list.appendChild(empty);
+      return;
+    }
+
+    sorted.forEach((stats, index) => {
+      const row = document.createElement('div');
+      row.className = 'ranking-row';
+
+      const rank = document.createElement('div');
+      rank.className = 'ranking-rank';
+      rank.textContent = `${index + 1}位`;
+
+      const player = document.createElement('div');
+
+      const name = document.createElement('div');
+      name.className = 'ranking-player-name';
+      name.textContent =
+        `${stats.jerseyNumber}　${stats.name}`;
+
+      const meta = document.createElement('div');
+      meta.className = 'ranking-player-meta';
+      meta.textContent =
+        `${stats.position} ／ 出場 ${stats.appearances}試合`;
+
+      player.append(name, meta);
+
+      const value = document.createElement('div');
+      value.className = 'ranking-value';
+
+      if (selectedCategory === 'average') {
+        value.textContent = formatAverage(averageRating(stats));
+      } else if (selectedCategory === 'goals') {
+        value.textContent = `${stats.goals}点`;
+      } else {
+        value.textContent = `${stats.assists}回`;
+      }
+
+      row.append(rank, player, value);
+      row.addEventListener('click', () => openPlayerStatistics(stats.playerId));
+      list.appendChild(row);
+    });
+  }
+
+  categories.forEach(category => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.category = category.key;
+    button.textContent = category.label;
+    button.addEventListener('click', () => {
+      selectedCategory = category.key;
+      drawCategory();
+    });
+    tabs.appendChild(button);
+  });
+
+  rankingSection.append(tabs, list);
+  root.appendChild(rankingSection);
+
+  drawCategory();
+
+  const totalsSection = document.createElement('div');
+  totalsSection.className = 'ranking-section';
+
+  const totalsHeading = document.createElement('h3');
+  totalsHeading.textContent = 'チーム全体の集計対象';
+  totalsSection.appendChild(totalsHeading);
+
+  const totalAppearances = allStats.reduce(
+    (sum, stats) => sum + stats.appearances, 0
+  );
+
+  const totalGoals = allStats.reduce(
+    (sum, stats) => sum + stats.goals, 0
+  );
+
+  const totalAssists = allStats.reduce(
+    (sum, stats) => sum + stats.assists, 0
+  );
+
+  const summary = document.createElement('p');
+  summary.textContent =
+    `選手 ${allStats.length}人 ／ 延べ出場 ${totalAppearances}回 ／ ` +
+    `得点 ${totalGoals} ／ アシスト ${totalAssists}`;
+
+  totalsSection.appendChild(summary);
+  root.appendChild(totalsSection);
+}
+
+function openPlayerStatistics(playerId) {
+  const stats = getPlayerStatistics().get(playerId);
+
+  if (!stats) {
+    alert('この選手の集計データが見つかりません。');
+    return;
+  }
+
+  renderPlayerStatistics(stats);
+}
+
+function createStatBox(label, value) {
+  const box = document.createElement('div');
+  box.className = 'player-stat-box';
+
+  const title = document.createElement('div');
+  title.className = 'player-stat-label';
+  title.textContent = label;
+
+  const number = document.createElement('div');
+  number.className = 'player-stat-value';
+  number.textContent = value;
+
+  box.append(title, number);
+  return box;
+}
+
+function renderPlayerStatistics(stats) {
+  const root = $('ranking-content');
+  root.innerHTML = '';
+
+  const back = document.createElement('button');
+  back.type = 'button';
+  back.className = 'secondary wide player-detail-back';
+  back.textContent = 'ランキングに戻る';
+  back.addEventListener('click', renderRanking);
+  root.appendChild(back);
+
+  const header = document.createElement('div');
+  header.className = 'player-detail-header';
+
+  const name = document.createElement('div');
+  name.className = 'player-detail-name';
+  name.textContent = `${stats.jerseyNumber}　${stats.name}`;
+
+  const meta = document.createElement('div');
+  meta.className = 'player-detail-meta';
+  meta.textContent = `${stats.position} ／ 個人成績`;
+
+  header.append(name, meta);
+  root.appendChild(header);
+
+  const summary = document.createElement('div');
+  summary.className = 'ranking-section';
+
+  const summaryHeading = document.createElement('h3');
+  summaryHeading.textContent = '通算成績';
+  summary.appendChild(summaryHeading);
+
+  const grid = document.createElement('div');
+  grid.className = 'player-stat-grid';
+
+  grid.append(
+    createStatBox('出場試合', `${stats.appearances}試合`),
+    createStatBox('平均評価', formatAverage(averageRating(stats))),
+    createStatBox('評価あり', `${stats.ratingCount}試合`),
+    createStatBox('評価なし', `${stats.ratingNoneCount}試合`),
+    createStatBox('得点', `${stats.goals}点`),
+    createStatBox('アシスト', `${stats.assists}回`),
+    createStatBox('攻撃ポイント', `${stats.attack}`),
+    createStatBox('守備ポイント', `${stats.defense}`),
+    createStatBox('ミスポイント', `${stats.mistakes}`)
+  );
+
+  summary.appendChild(grid);
+  root.appendChild(summary);
+
+  const competitionSection = document.createElement('div');
+  competitionSection.className = 'ranking-section';
+
+  const competitionHeading = document.createElement('h3');
+  competitionHeading.textContent = '大会別成績';
+  competitionSection.appendChild(competitionHeading);
+
+  const competitionNames = Object.keys(stats.competitions)
+    .sort((a, b) => a.localeCompare(b, 'ja'));
+
+  if (!competitionNames.length) {
+    const empty = document.createElement('p');
+    empty.className = 'ranking-empty';
+    empty.textContent = '大会別成績はありません。';
+    competitionSection.appendChild(empty);
+  }
+
+  competitionNames.forEach(competition => {
+    const item = stats.competitions[competition];
+
+    const block = document.createElement('div');
+    block.className = 'player-detail-competition';
+
+    const title = document.createElement('strong');
+    title.textContent = competition;
+
+    const detail = document.createElement('div');
+    detail.className = 'player-detail-match-stats';
+    detail.textContent =
+      `出場 ${item.appearances}試合 ／ ` +
+      `平均評価 ${formatAverage(averageRating(item))}\n` +
+      `得点 ${item.goals} ／ アシスト ${item.assists}\n` +
+      `攻撃 ${item.attack} ／ 守備 ${item.defense} ／ ミス ${item.mistakes}`;
+
+    block.append(title, detail);
+    competitionSection.appendChild(block);
+  });
+
+  root.appendChild(competitionSection);
+
+  const matchSection = document.createElement('div');
+  matchSection.className = 'ranking-section';
+
+  const matchHeading = document.createElement('h3');
+  matchHeading.textContent = '試合別成績';
+  matchSection.appendChild(matchHeading);
+
+  if (!stats.matches.length) {
+    const empty = document.createElement('p');
+    empty.className = 'ranking-empty';
+    empty.textContent = '試合記録はありません。';
+    matchSection.appendChild(empty);
+  }
+
+  stats.matches.forEach(item => {
+    const block = document.createElement('div');
+    block.className = 'player-detail-match';
+
+    const title = document.createElement('div');
+    title.className = 'player-detail-match-title';
+    title.textContent =
+      `${item.competition} ${item.stage} ／ ${item.opponent}`;
+
+    const score = document.createElement('div');
+    score.className = 'player-detail-match-meta';
+    score.textContent =
+      `${formatDate(item.date)}　${item.score.own ?? 0} - ${item.score.opponent ?? 0}`;
+
+    const detail = document.createElement('div');
+    detail.className = 'player-detail-match-stats';
+
+    const ratingText = item.ratingNone
+      ? '評価なし'
+      : item.rating === null || item.rating === undefined
+        ? '評価未登録'
+        : `評価 ${item.rating}`;
+
+    detail.textContent =
+      `${ratingText} ／ ${item.status}\n` +
+      `得点 ${item.goals} ／ アシスト ${item.assists}\n` +
+      `攻撃 ${item.attack} ／ 守備 ${item.defense} ／ ミス ${item.mistakes}`;
+
+    block.append(title, score, detail);
+    matchSection.appendChild(block);
+  });
+
+  root.appendChild(matchSection);
+
+  const bottomBack = document.createElement('button');
+  bottomBack.type = 'button';
+  bottomBack.className = 'secondary wide';
+  bottomBack.textContent = 'ランキングに戻る';
+  bottomBack.addEventListener('click', renderRanking);
+  root.appendChild(bottomBack);
+}
+
+function formatDate(value) {
+  if (!value) return '日付未設定';
+
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '日付未設定';
+
+  return `${date.getFullYear()}/${String(date.getMonth() + 1).padStart(2, '0')}/${String(date.getDate()).padStart(2, '0')}`;
+}
+
+// ========================================
 // バックアップ
 // ========================================
 
@@ -2127,6 +2758,7 @@ async function importBackup() {
     renderPlayers('在籍中');
     restoreMatchDraft();
     renderSavedMatches();
+    renderRanking();
 
     if (state.liveMatch) renderLiveMatch();
 
@@ -2184,10 +2816,12 @@ async function init() {
     injectPlayerManagementUI();
     injectLiveMatchUI();
     injectPostMatchUI();
+    injectRankingUI();
 
     bindEvents();
     renderPlayers('在籍中');
     initMatchModule();
+    renderRanking();
 
     if (state.liveMatch) {
       renderLiveMatch();
