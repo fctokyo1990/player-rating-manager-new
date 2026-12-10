@@ -1,3 +1,4 @@
+
 'use strict';
 
 const DB_NAME = 'player-rating-manager-new-v1';
@@ -109,12 +110,6 @@ function saveState() {
 // ========================================
 
 function switchTab(tab) {
-  if (state.liveMatch) {
-    alert('試合中は画面を切り替えられません。試合を終了してください。');
-    renderLiveMatch();
-    return;
-  }
-
   document.querySelectorAll('.tab').forEach(button => {
     button.classList.toggle('active', button.dataset.tab === tab);
   });
