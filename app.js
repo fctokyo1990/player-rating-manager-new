@@ -1,4 +1,3 @@
-
 'use strict';
 
 const DB_NAME = 'player-rating-manager-new-v1';
@@ -892,6 +891,475 @@ function injectLiveMatchUI() {
   $('match-module').prepend(panel);
 }
 
+// ========================================
+// 試合後評価画面の追加
+// ========================================
+
+function injectPostMatchUI() {
+  if ($('post-match-panel')) return;
+
+  const style = document.createElement('style');
+  style.id = 'post-match-style';
+  style.textContent = `
+    .post-match-panel {padding:12px 0}
+    .post-match-header {
+      background:#173d2a;color:white;border-radius:14px;
+      padding:16px;text-align:center;margin-bottom:14px;
+    }
+    .post-match-score {font-size:30px;font-weight:800;margin:8px 0}
+    .post-match-section {
+      background:white;border:1px solid #e0e8e1;
+      border-radius:12px;padding:12px;margin:12px 0;
+    }
+    .rating-position-title {
+      background:#eaf1eb;color:#1d4d2b;
+      font-weight:700;padding:10px 12px;
+      border-radius:9px;margin:14px 0 8px;
+    }
+    .rating-player {
+      background:white;border:1px solid #e0e8e1;
+      border-radius:10px;padding:12px;margin:8px 0;
+    }
+    .rating-player-name {font-weight:700}
+    .rating-player-info {
+      font-size:12px;color:#718076;margin:4px 0 10px;
+    }
+    .rating-buttons {
+      display:grid;grid-template-columns:repeat(6,1fr);
+      gap:5px;
+    }
+    .rating-buttons button {
+      padding:10px 2px;font-size:13px;min-width:0;
+    }
+    .rating-buttons button.selected {
+      background:#14532d;color:white;
+      outline:2px solid #14532d;
+    }
+    .rating-progress {
+      font-size:13px;color:#496052;margin:8px 0;
+    }
+    .rating-confirm {
+      width:100%;margin-top:12px;
+    }
+    .rating-confirm:disabled {opacity:.45}
+    .match-detail-row {
+      padding:8px 0;border-bottom:1px solid #edf0ed;
+      font-size:13px;
+    }
+    .match-detail-muted {font-size:12px;color:#718076}
+    .match-detail-player {
+      display:flex;justify-content:space-between;
+      gap:8px;padding:8px 0;border-bottom:1px solid #edf0ed;
+      font-size:13px;
+    }
+    .match-detail-player span:last-child {
+      text-align:right;font-weight:700;
+    }
+  `;
+  document.head.appendChild(style);
+
+  const panel = document.createElement('div');
+  panel.id = 'post-match-panel';
+  panel.className = 'post-match-panel hidden';
+
+  $('match-module').insertBefore(panel, $('match-saved-list'));
+}
+
+function getAppearedPlayers(match) {
+  const players = match.liveData?.players || [];
+
+  return players
+    .filter(player => player.status === '出場' ||
+                      player.status === '途中出場')
+    .sort((a, b) => {
+      const positionOrder =
+        POSITIONS.indexOf(a.position) - POSITIONS.indexOf(b.position);
+
+      if (positionOrder !== 0) return positionOrder;
+
+      const aSub = a.status === '途中出場' ? 1 : 0;
+      const bSub = b.status === '途中出場' ? 1 : 0;
+
+      return aSub - bSub ||
+        a.jerseyNumber - b.jerseyNumber;
+    });
+}
+
+function openRating(matchId) {
+  const match = state.matches.find(item => item.id === matchId);
+  if (!match) return;
+
+  renderRatingPanel(match);
+  $('post-match-panel').scrollIntoView({
+    behavior: 'smooth',
+    block: 'start'
+  });
+}
+
+function renderRatingPanel(match) {
+  const panel = $('post-match-panel');
+  panel.classList.remove('hidden');
+  panel.innerHTML = '';
+
+  const players = getAppearedPlayers(match);
+
+  if (!match.ratingDraft) {
+    match.ratingDraft = {};
+  }
+
+  const score = match.score || { own: 0, opponent: 0 };
+
+  const header = document.createElement('div');
+  header.className = 'post-match-header';
+  header.innerHTML = `
+    <div>${escapeHTML(match.competition)}　${escapeHTML(match.stage)}</div>
+    <div>対戦相手：${escapeHTML(match.opponent)}</div>
+    <div class="post-match-score">
+      ${score.own ?? 0} - ${score.opponent ?? 0}
+    </div>
+    <div>試合後の選手評価</div>
+  `;
+  panel.appendChild(header);
+
+  const section = document.createElement('div');
+  section.className = 'post-match-section';
+
+  const heading = document.createElement('h3');
+  heading.textContent = '選手評価';
+  section.appendChild(heading);
+
+  const description = document.createElement('p');
+  description.className = 'match-detail-muted';
+  description.textContent =
+    '出場した選手を評価してください。評価しない場合は「評価なし」を選択できます。';
+  section.appendChild(description);
+
+  const ratedCount = players.filter(player =>
+    Object.prototype.hasOwnProperty.call(
+      match.ratingDraft, player.playerId
+    )
+  ).length;
+
+  const progress = document.createElement('p');
+  progress.className = 'rating-progress';
+  progress.textContent = `評価済み：${ratedCount} / ${players.length}人`;
+  section.appendChild(progress);
+
+  POSITIONS.forEach(position => {
+    const positionPlayers = players.filter(player =>
+      player.position === position
+    );
+
+    if (!positionPlayers.length) return;
+
+    const title = document.createElement('div');
+    title.className = 'rating-position-title';
+    title.textContent = `${position}（${positionPlayers.length}人）`;
+    section.appendChild(title);
+
+    positionPlayers.forEach(player => {
+      const card = document.createElement('div');
+      card.className = 'rating-player';
+
+      const name = document.createElement('div');
+      name.className = 'rating-player-name';
+      name.textContent =
+        `${player.jerseyNumber}　${player.name}`;
+
+      const info = document.createElement('div');
+      info.className = 'rating-player-info';
+      info.textContent =
+        `${player.status} ／ 得点 ${player.goals || 0} ／ ` +
+        `アシスト ${player.assists || 0}`;
+
+      const buttons = document.createElement('div');
+      buttons.className = 'rating-buttons';
+
+      const current = match.ratingDraft[player.playerId];
+
+      for (let rating = 1; rating <= 5; rating++) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = rating;
+        button.className =
+          current === rating ? 'selected' : 'secondary';
+
+        button.addEventListener('click', () => {
+          match.ratingDraft[player.playerId] = rating;
+          saveState().then(() => renderRatingPanel(match));
+        });
+
+        buttons.appendChild(button);
+      }
+
+      const noneButton = document.createElement('button');
+      noneButton.type = 'button';
+      noneButton.textContent = '評価なし';
+      noneButton.className =
+        current === 'none' ? 'selected' : 'secondary';
+
+      noneButton.addEventListener('click', () => {
+        match.ratingDraft[player.playerId] = 'none';
+        saveState().then(() => renderRatingPanel(match));
+      });
+
+      buttons.appendChild(noneButton);
+      card.append(name, info, buttons);
+      section.appendChild(card);
+    });
+  });
+
+  const confirmButton = document.createElement('button');
+  confirmButton.type = 'button';
+  confirmButton.className = 'primary rating-confirm';
+  confirmButton.textContent = '評価を確定する';
+
+  const allRated = players.length > 0 &&
+    players.every(player =>
+      Object.prototype.hasOwnProperty.call(
+        match.ratingDraft, player.playerId
+      )
+    );
+
+  confirmButton.disabled = !allRated;
+  confirmButton.addEventListener('click', () =>
+    confirmPlayerRatings(match.id)
+  );
+
+  section.appendChild(confirmButton);
+
+  const backButton = document.createElement('button');
+  backButton.type = 'button';
+  backButton.className = 'secondary wide';
+  backButton.textContent = '閉じる';
+  backButton.addEventListener('click', () => {
+    panel.classList.add('hidden');
+  });
+
+  section.appendChild(backButton);
+  panel.appendChild(section);
+}
+
+async function confirmPlayerRatings(matchId) {
+  const match = state.matches.find(item => item.id === matchId);
+  if (!match) return;
+
+  const players = getAppearedPlayers(match);
+
+  const allRated = players.length > 0 &&
+    players.every(player =>
+      Object.prototype.hasOwnProperty.call(
+        match.ratingDraft || {}, player.playerId
+      )
+    );
+
+  if (!allRated) {
+    alert('まだ評価が入力されていない選手がいます。');
+    return;
+  }
+
+  if (!confirm('入力した選手評価を確定しますか？')) return;
+
+  match.ratings = players.map(player => {
+    const value = match.ratingDraft[player.playerId];
+
+    return {
+      playerId: player.playerId,
+      name: player.name,
+      jerseyNumber: player.jerseyNumber,
+      position: player.position,
+      status: player.status,
+      rating: value === 'none' ? null : value,
+      ratingNone: value === 'none'
+    };
+  });
+
+  match.status = '試合終了';
+  match.ratedAt = new Date().toISOString();
+  delete match.ratingDraft;
+
+  await saveState();
+
+  $('post-match-panel').classList.add('hidden');
+  renderSavedMatches();
+
+  alert('選手評価を確定しました。');
+}
+
+// ========================================
+// 試合内容の確認
+// ========================================
+
+function openMatchDetail(matchId) {
+  const match = state.matches.find(item => item.id === matchId);
+  if (!match) return;
+
+  renderMatchDetail(match);
+  $('post-match-panel').scrollIntoView({
+    behavior: 'smooth',
+    block: 'start'
+  });
+}
+
+function renderMatchDetail(match) {
+  const panel = $('post-match-panel');
+  panel.classList.remove('hidden');
+  panel.innerHTML = '';
+
+  const score = match.score || { own: 0, opponent: 0 };
+  const live = match.liveData || {};
+
+  const header = document.createElement('div');
+  header.className = 'post-match-header';
+  header.innerHTML = `
+    <div>${escapeHTML(match.competition)}　${escapeHTML(match.stage)}</div>
+    <div>対戦相手：${escapeHTML(match.opponent)}</div>
+    <div class="post-match-score">
+      ${score.own ?? 0} - ${score.opponent ?? 0}
+    </div>
+    <div>試合結果</div>
+  `;
+  panel.appendChild(header);
+
+  const section = document.createElement('div');
+  section.className = 'post-match-section';
+
+  const goalHeading = document.createElement('h3');
+  goalHeading.textContent = '得点記録';
+  section.appendChild(goalHeading);
+
+  const goals = live.goalEvents || [];
+
+  if (!goals.length && !(live.opponentGoals > 0)) {
+    const empty = document.createElement('p');
+    empty.className = 'match-detail-muted';
+    empty.textContent = '得点記録はありません。';
+    section.appendChild(empty);
+  }
+
+  goals.forEach(goal => {
+    const row = document.createElement('div');
+    row.className = 'match-detail-row';
+
+    row.textContent = goal.ownGoal
+      ? `オウンゴール：${goal.scorerName || '選手不明'}`
+      : `得点：${goal.scorerName || '選手不明'}` +
+        (goal.assisterName ? `（アシスト：${goal.assisterName}）` : '');
+
+    section.appendChild(row);
+  });
+
+  for (let i = 0; i < (live.opponentGoals || 0); i++) {
+    const row = document.createElement('div');
+    row.className = 'match-detail-row';
+    row.textContent = '相手チームの得点';
+    section.appendChild(row);
+  }
+
+  const subHeading = document.createElement('h3');
+  subHeading.textContent = '選手交代';
+  subHeading.style.marginTop = '20px';
+  section.appendChild(subHeading);
+
+  const substitutions = live.substitutions || [];
+
+  if (!substitutions.length) {
+    const empty = document.createElement('p');
+    empty.className = 'match-detail-muted';
+    empty.textContent = '選手交代はありません。';
+    section.appendChild(empty);
+  }
+
+  substitutions.forEach(sub => {
+    const row = document.createElement('div');
+    row.className = 'match-detail-row';
+    row.textContent =
+      `${sub.playerOutName} OUT ／ ${sub.playerInName} IN`;
+    section.appendChild(row);
+  });
+
+  const playerHeading = document.createElement('h3');
+  playerHeading.textContent = '選手別記録';
+  playerHeading.style.marginTop = '20px';
+  section.appendChild(playerHeading);
+
+  const players = live.players || [];
+
+  POSITIONS.forEach(position => {
+    const group = players.filter(player =>
+      player.position === position
+    );
+
+    if (!group.length) return;
+
+    const positionTitle = document.createElement('div');
+    positionTitle.className = 'rating-position-title';
+    positionTitle.textContent = position;
+    section.appendChild(positionTitle);
+
+    group.forEach(player => {
+      const row = document.createElement('div');
+      row.className = 'match-detail-player';
+
+      const left = document.createElement('span');
+      left.textContent =
+        `${player.jerseyNumber} ${player.name}（${player.status}）`;
+
+      const right = document.createElement('span');
+      right.textContent =
+        `攻撃 ${player.attack || 0} ／ 守備 ${player.defense || 0} ／ ` +
+        `ミス ${player.mistakes || 0}`;
+
+      row.append(left, right);
+      section.appendChild(row);
+    });
+  });
+
+  const ratingHeading = document.createElement('h3');
+  ratingHeading.textContent = '選手評価';
+  ratingHeading.style.marginTop = '20px';
+  section.appendChild(ratingHeading);
+
+  if (!match.ratings?.length) {
+    const empty = document.createElement('p');
+    empty.className = 'match-detail-muted';
+    empty.textContent = '選手評価はまだありません。';
+    section.appendChild(empty);
+  } else {
+    match.ratings.forEach(rating => {
+      const row = document.createElement('div');
+      row.className = 'match-detail-player';
+
+      const left = document.createElement('span');
+      left.textContent =
+        `${rating.jerseyNumber} ${rating.name}`;
+
+      const right = document.createElement('span');
+      right.textContent = rating.ratingNone
+        ? '評価なし'
+        : `${rating.rating}`;
+
+      row.append(left, right);
+      section.appendChild(row);
+    });
+  }
+
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'secondary wide';
+  close.textContent = '閉じる';
+  close.addEventListener('click', () => {
+    panel.classList.add('hidden');
+  });
+
+  section.appendChild(close);
+  panel.appendChild(section);
+}
+
+// ========================================
+// 試合中の選手・得点・交代
+// ========================================
+
 function getLivePlayer(playerId) {
   return state.liveMatch?.players.find(player => player.playerId === playerId);
 }
@@ -1035,14 +1503,18 @@ function renderLivePlayerList(players, root, canScore) {
       const plus = document.createElement('button');
       plus.type = 'button';
       plus.textContent = '+1';
-      plus.addEventListener('click', () => changeLivePoint(player.playerId, key, 1));
+      plus.addEventListener('click', () =>
+        changeLivePoint(player.playerId, key, 1)
+      );
 
       const minus = document.createElement('button');
       minus.type = 'button';
       minus.className = 'secondary';
       minus.textContent = '−1';
       minus.disabled = (player[key] || 0) <= 0;
-      minus.addEventListener('click', () => changeLivePoint(player.playerId, key, -1));
+      minus.addEventListener('click', () =>
+        changeLivePoint(player.playerId, key, -1)
+      );
 
       buttons.append(plus, minus);
       row.append(label, value, buttons);
@@ -1166,10 +1638,6 @@ function addGoal() {
 
   if (!players.length) return;
 
-  const scorerOptions = players
-    .map(player => `${player.playerId}|||${player.name}`)
-    .join(';;');
-
   const scorerId = prompt(
     '得点した選手のIDを選択してください。\n' +
     players.map(player =>
@@ -1179,7 +1647,9 @@ function addGoal() {
 
   if (scorerId === null) return;
 
-  const scorer = players.find(player => player.playerId === scorerId.trim());
+  const scorer = players.find(player =>
+    player.playerId === scorerId.trim()
+  );
 
   if (!scorer) {
     alert('選手を正しく選択してください。');
@@ -1305,6 +1775,7 @@ async function startMatch(matchId) {
     ...match.starters.map(player => ({
       ...clone(player),
       status: '出場',
+      isStarter: true,
       onPitch: true,
       substitutedOff: false,
       attack: 0,
@@ -1316,6 +1787,7 @@ async function startMatch(matchId) {
     ...match.bench.map(player => ({
       ...clone(player),
       status: '未出場',
+      isStarter: false,
       onPitch: false,
       substitutedOff: false,
       attack: 0,
@@ -1374,6 +1846,7 @@ async function confirmFinishMatch() {
     opponent: score.opponent
   };
   match.liveData = clone(live);
+  match.ratingDraft = {};
 
   state.liveMatch = null;
 
@@ -1381,11 +1854,12 @@ async function confirmFinishMatch() {
 
   renderLiveMatch();
   renderSavedMatches();
+  renderRatingPanel(match);
 
   alert(
     `試合を終了しました。\n` +
     `スコア：${score.own} - ${score.opponent}\n\n` +
-    '次の段階で試合後の選手評価を入力します。'
+    '続けて選手評価を入力してください。'
   );
 }
 
@@ -1442,7 +1916,28 @@ function renderSavedMatches() {
         const score = document.createElement('p');
         score.textContent =
           `試合結果：${match.score?.own ?? 0} - ${match.score?.opponent ?? 0}`;
-        panel.appendChild(score);
+
+        const ratingButton = document.createElement('button');
+        ratingButton.type = 'button';
+        ratingButton.className = 'primary wide';
+        ratingButton.textContent = '選手評価を入力';
+        ratingButton.addEventListener('click', () => openRating(match.id));
+
+        panel.append(score, ratingButton);
+      } else if (match.status === '試合終了') {
+        const score = document.createElement('p');
+        score.textContent =
+          `試合結果：${match.score?.own ?? 0} - ${match.score?.opponent ?? 0}`;
+
+        const detailButton = document.createElement('button');
+        detailButton.type = 'button';
+        detailButton.className = 'secondary wide';
+        detailButton.textContent = '試合内容・選手評価を見る';
+        detailButton.addEventListener('click', () =>
+          openMatchDetail(match.id)
+        );
+
+        panel.append(score, detailButton);
       }
 
       root.appendChild(panel);
@@ -1688,6 +2183,8 @@ async function init() {
 
     injectPlayerManagementUI();
     injectLiveMatchUI();
+    injectPostMatchUI();
+
     bindEvents();
     renderPlayers('在籍中');
     initMatchModule();
@@ -1695,6 +2192,15 @@ async function init() {
     if (state.liveMatch) {
       renderLiveMatch();
       switchTab('matches');
+    } else {
+      const pendingMatch = state.matches.find(match =>
+        match.status === '試合終了・評価待ち'
+      );
+
+      if (pendingMatch) {
+        switchTab('matches');
+        renderRatingPanel(pendingMatch);
+      }
     }
 
     if ('serviceWorker' in navigator) {
