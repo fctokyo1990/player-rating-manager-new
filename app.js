@@ -1,4 +1,3 @@
-
 'use strict';
 
 const DB_NAME = 'player-rating-manager-new-v1';
@@ -8,37 +7,47 @@ const KEY = 'main';
 const POSITIONS = ['FW', 'MF', 'DF', 'GK'];
 
 let db;
-
 let state = {
-  schemaVersion: 3,
+  schemaVersion: 4,
   players: [],
   matches: [],
   formations: [],
   lineupPatterns: [],
   liveMatch: null,
   matchDraft: null,
-  settings: {
-    season: ''
-  }
+  settings: { season: '' }
 };
 
 const $ = id => document.getElementById(id);
 
 // ========================================
-// 選手データ
+// 共通処理
 // ========================================
+
+function escapeHTML(value) {
+  return String(value ?? '').replace(/[&<>"']/g, char => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  })[char]);
+}
 
 function normalizePlayer(player, index) {
   return {
     ...player,
     status: ['在籍中', '退団・引退', '削除済み'].includes(player.status)
-      ? player.status
-      : '在籍中',
+      ? player.status : '在籍中',
     departureSeason: player.departureSeason || '',
     deletedAt: player.deletedAt || null,
     sortOrder: Number.isFinite(player.sortOrder) ? player.sortOrder : index,
     statsStartAt: player.statsStartAt || null
   };
+}
+
+function clone(value) {
+  return JSON.parse(JSON.stringify(value));
 }
 
 // ========================================
@@ -51,7 +60,6 @@ function openDB() {
 
     request.onupgradeneeded = () => {
       const database = request.result;
-
       if (!database.objectStoreNames.contains(STORE)) {
         database.createObjectStore(STORE);
       }
@@ -66,31 +74,31 @@ function loadState() {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE, 'readonly');
     const request = tx.objectStore(STORE).get(KEY);
-
     request.onsuccess = () => resolve(request.result || null);
     request.onerror = () => reject(request.error);
   });
 }
 
 function saveState() {
-  $('save-status').textContent = '保存中…';
+  const status = $('save-status');
+  if (status) status.textContent = '保存中…';
 
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE, 'readwrite');
     tx.objectStore(STORE).put(state, KEY);
 
     tx.oncomplete = () => {
-      $('save-status').textContent = '保存済み';
+      if (status) status.textContent = '保存済み';
       resolve();
     };
 
     tx.onerror = () => {
-      $('save-status').textContent = '保存エラー';
+      if (status) status.textContent = '保存エラー';
       reject(tx.error);
     };
 
     tx.onabort = () => {
-      $('save-status').textContent = '保存エラー';
+      if (status) status.textContent = '保存エラー';
       reject(tx.error);
     };
   });
@@ -101,6 +109,12 @@ function saveState() {
 // ========================================
 
 function switchTab(tab) {
+  if (state.liveMatch) {
+    alert('試合中は画面を切り替えられません。試合を終了してください。');
+    renderLiveMatch();
+    return;
+  }
+
   document.querySelectorAll('.tab').forEach(button => {
     button.classList.toggle('active', button.dataset.tab === tab);
   });
@@ -121,45 +135,32 @@ function injectPlayerManagementUI() {
     const setting = document.createElement('div');
     setting.id = 'player-season-setting';
     setting.className = 'player-season-setting';
-
     setting.innerHTML = `
       <label for="current-season">現在のシーズン</label>
       <div class="season-input-row">
-        <input id="current-season" type="text"
-          maxlength="30" placeholder="例：1年目">
-        <button id="save-season" type="button" class="secondary">
-          保存
-        </button>
+        <input id="current-season" type="text" maxlength="30"
+          placeholder="例：1年目">
+        <button id="save-season" type="button" class="secondary">保存</button>
       </div>
       <p class="season-help">
         退団・引退に変更した選手は、ここで設定したシーズンに分類されます。
       </p>
     `;
-
     root.before(setting);
   }
 
   $('current-season').value = state.settings.season || '';
-
   $('save-season').addEventListener('click', saveSeason);
 
   if (!$('player-status-tabs')) {
     const tabs = document.createElement('div');
     tabs.id = 'player-status-tabs';
     tabs.className = 'player-status-tabs';
-
     tabs.innerHTML = `
-      <button type="button" data-status="在籍中" class="active">
-        在籍中
-      </button>
-      <button type="button" data-status="退団・引退">
-        退団・引退
-      </button>
-      <button type="button" data-status="削除済み">
-        削除済み
-      </button>
+      <button type="button" data-status="在籍中" class="active">在籍中</button>
+      <button type="button" data-status="退団・引退">退団・引退</button>
+      <button type="button" data-status="削除済み">削除済み</button>
     `;
-
     root.before(tabs);
 
     tabs.querySelectorAll('button').forEach(button => {
@@ -167,7 +168,6 @@ function injectPlayerManagementUI() {
         tabs.querySelectorAll('button').forEach(item => {
           item.classList.toggle('active', item === button);
         });
-
         renderPlayers(button.dataset.status);
       });
     });
@@ -176,124 +176,58 @@ function injectPlayerManagementUI() {
   if (!$('player-management-style')) {
     const style = document.createElement('style');
     style.id = 'player-management-style';
-
     style.textContent = `
       .player-season-setting {
-        background: white;
-        border: 1px solid #e0e8e1;
-        border-radius: 12px;
-        padding: 12px;
-        margin: 12px 0;
+        background:white;border:1px solid #e0e8e1;
+        border-radius:12px;padding:12px;margin:12px 0;
       }
-
-      .player-season-setting label {
-        margin: 0 0 6px;
-        font-size: 13px;
-      }
-
-      .season-input-row {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-      }
-
-      .season-input-row input {
-        flex: 1;
-        min-width: 0;
-        margin: 0;
-      }
-
-      .season-help {
-        font-size: 11px;
-        margin-top: 7px;
-      }
-
+      .player-season-setting label {margin:0 0 6px;font-size:13px}
+      .season-input-row {display:flex;align-items:center;gap:8px}
+      .season-input-row input {flex:1;min-width:0;margin:0}
+      .season-help {font-size:11px;margin-top:7px}
       .player-status-tabs {
-        display: grid;
-        grid-template-columns: repeat(3, 1fr);
-        gap: 5px;
-        margin: 14px 0;
-        background: #e3eae4;
-        padding: 5px;
-        border-radius: 11px;
+        display:grid;grid-template-columns:repeat(3,1fr);
+        gap:5px;margin:14px 0;background:#e3eae4;
+        padding:5px;border-radius:11px;
       }
-
       .player-status-tabs button {
-        padding: 10px 3px;
-        background: transparent;
-        color: #496052;
-        font-size: 12px;
+        padding:10px 3px;background:transparent;
+        color:#496052;font-size:12px;
       }
-
       .player-status-tabs button.active {
-        background: white;
-        color: #14532d;
-        box-shadow: 0 1px 4px #00000012;
+        background:white;color:#14532d;
+        box-shadow:0 1px 4px #00000012;
       }
-
-      .player-row .row-actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 5px;
-      }
-
+      .player-row .row-actions {display:flex;flex-wrap:wrap;gap:5px}
       .season-heading {
-        padding: 12px 14px;
-        background: #eaf1eb;
-        color: #1d4d2b;
-        font-weight: 700;
-        margin-top: 12px;
-        border-radius: 10px;
+        padding:12px 14px;background:#eaf1eb;color:#1d4d2b;
+        font-weight:700;margin-top:12px;border-radius:10px;
       }
-
       .player-empty {
-        text-align: center;
-        padding: 24px 10px;
-        color: #718076;
-        background: white;
-        border-radius: 12px;
-        margin: 12px 0;
-        font-size: 13px;
+        text-align:center;padding:24px 10px;color:#718076;
+        background:white;border-radius:12px;margin:12px 0;font-size:13px;
       }
-
-      @media (max-width: 430px) {
-        .player-row {
-          flex-wrap: wrap;
-        }
-
-        .player-row .player-main {
-          min-width: 90px;
-        }
-
-        .player-row .row-actions {
-          width: 100%;
-          padding-left: 40px;
-        }
-
+      @media(max-width:430px) {
+        .player-row {flex-wrap:wrap}
+        .player-row .player-main {min-width:90px}
+        .player-row .row-actions {width:100%;padding-left:40px}
         .player-row .row-actions button {
-          flex: 1;
-          min-width: 0;
-          padding: 8px 5px;
-          font-size: 11px;
+          flex:1;min-width:0;padding:8px 5px;font-size:11px;
         }
       }
     `;
-
     document.head.appendChild(style);
   }
 }
 
 async function saveSeason() {
   const season = $('current-season').value.trim();
-
   if (!season) {
     alert('シーズンを入力してください。');
     return;
   }
-
   state.settings.season = season;
   await saveState();
-
   alert(`現在のシーズンを「${season}」に設定しました。`);
 }
 
@@ -305,7 +239,6 @@ function currentStatus() {
 function renderPlayers(status = currentStatus()) {
   const root = $('player-groups');
   root.innerHTML = '';
-
   $('empty-players').classList.add('hidden');
 
   const players = state.players.filter(player => player.status === status);
@@ -313,14 +246,11 @@ function renderPlayers(status = currentStatus()) {
   if (!players.length) {
     const message = document.createElement('div');
     message.className = 'player-empty';
-
-    message.textContent =
-      status === '在籍中'
-        ? '在籍中の選手がいません。'
-        : status === '退団・引退'
-          ? '退団・引退した選手はいません。'
-          : '削除済みの選手はいません。';
-
+    message.textContent = status === '在籍中'
+      ? '在籍中の選手がいません。'
+      : status === '退団・引退'
+        ? '退団・引退した選手はいません。'
+        : '削除済みの選手はいません。';
     root.appendChild(message);
     return;
   }
@@ -339,16 +269,11 @@ function renderPlayers(status = currentStatus()) {
       const heading = document.createElement('button');
       heading.className = 'group-title';
       heading.type = 'button';
-
       heading.innerHTML =
-        `<span>${position}</span>` +
-        `<span>${groupPlayers.length}人　⌄</span>`;
+        `<span>${position}</span><span>${groupPlayers.length}人　⌄</span>`;
 
       const list = document.createElement('div');
-
-      heading.addEventListener('click', () => {
-        list.classList.toggle('hidden');
-      });
+      heading.addEventListener('click', () => list.classList.toggle('hidden'));
 
       groupPlayers.forEach(player => {
         list.appendChild(createPlayerRow(player, status));
@@ -359,16 +284,15 @@ function renderPlayers(status = currentStatus()) {
     });
   } else if (status === '退団・引退') {
     const seasons = [
-      ...new Set(
-        players.map(player => player.departureSeason || 'シーズン未設定')
-      )
+      ...new Set(players.map(player =>
+        player.departureSeason || 'シーズン未設定'
+      ))
     ].sort((a, b) => b.localeCompare(a, 'ja', { numeric: true }));
 
     seasons.forEach(season => {
       const heading = document.createElement('div');
       heading.className = 'season-heading';
       heading.textContent = season;
-
       root.appendChild(heading);
 
       players
@@ -376,18 +300,12 @@ function renderPlayers(status = currentStatus()) {
           (player.departureSeason || 'シーズン未設定') === season
         )
         .sort((a, b) => a.jerseyNumber - b.jerseyNumber)
-        .forEach(player => {
-          root.appendChild(createPlayerRow(player, status));
-        });
+        .forEach(player => root.appendChild(createPlayerRow(player, status)));
     });
   } else {
     players
-      .sort((a, b) =>
-        new Date(b.deletedAt || 0) - new Date(a.deletedAt || 0)
-      )
-      .forEach(player => {
-        root.appendChild(createPlayerRow(player, status));
-      });
+      .sort((a, b) => new Date(b.deletedAt || 0) - new Date(a.deletedAt || 0))
+      .forEach(player => root.appendChild(createPlayerRow(player, status)));
   }
 }
 
@@ -409,7 +327,6 @@ function createPlayerRow(player, status) {
   const meta = document.createElement('div');
   meta.className = 'player-meta';
   meta.textContent = `${player.position} ・ ${status}`;
-
   main.append(name, meta);
 
   const actions = document.createElement('div');
@@ -455,14 +372,11 @@ function makeButton(label, type, callback) {
 
 function openPlayerForm(player = null) {
   $('player-form').classList.remove('hidden');
-  $('player-form-title').textContent =
-    player ? '選手を編集' : '選手を追加';
-
+  $('player-form-title').textContent = player ? '選手を編集' : '選手を追加';
   $('player-id').value = player?.id || '';
   $('player-name').value = player?.name || '';
   $('player-number').value = player?.jerseyNumber || '';
   $('player-position').value = player?.position || 'FW';
-
   $('player-name').focus();
 }
 
@@ -485,11 +399,8 @@ async function savePlayer(event) {
     return;
   }
 
-  if (
-    !Number.isInteger(jerseyNumber) ||
-    jerseyNumber < 1 ||
-    jerseyNumber > 99
-  ) {
+  if (!Number.isInteger(jerseyNumber) ||
+      jerseyNumber < 1 || jerseyNumber > 99) {
     alert('背番号は1〜99の整数で入力してください。');
     return;
   }
@@ -508,7 +419,6 @@ async function savePlayer(event) {
   if (id) {
     const player = state.players.find(item => item.id === id);
     if (!player) return;
-
     player.name = name;
     player.jerseyNumber = jerseyNumber;
     player.position = position;
@@ -543,12 +453,8 @@ async function retirePlayer(id) {
   let season = state.settings.season || '';
 
   if (!season) {
-    season = prompt(
-      '退団・引退したシーズンを入力してください。\n例：1年目'
-    );
-
+    season = prompt('退団・引退したシーズンを入力してください。\n例：1年目');
     if (season === null) return;
-
     season = season.trim();
 
     if (!season) {
@@ -562,13 +468,11 @@ async function retirePlayer(id) {
 
   if (!confirm(
     `「${player.name}」を退団・引退扱いにしますか？\n` +
-    `退団シーズン：${season}\n` +
-    '過去の試合記録と成績は保持されます。'
+    `退団シーズン：${season}\n過去の試合記録と成績は保持されます。`
   )) return;
 
   player.status = '退団・引退';
   player.departureSeason = season;
-
   await saveState();
   renderPlayers('在籍中');
 }
@@ -590,11 +494,9 @@ async function reactivatePlayer(id) {
       `背番号${player.jerseyNumber}は「${duplicate.name}」が使用中です。\n` +
       '新しい背番号を入力してください。'
     );
-
     if (input === null) return;
 
     const number = Number(input);
-
     if (!Number.isInteger(number) || number < 1 || number > 99) {
       alert('背番号は1〜99の整数で入力してください。');
       return;
@@ -616,7 +518,6 @@ async function reactivatePlayer(id) {
 
   player.status = '在籍中';
   player.departureSeason = '';
-
   await saveState();
   renderPlayers('退団・引退');
 }
@@ -632,7 +533,6 @@ async function moveToDeleted(id) {
 
   player.status = '削除済み';
   player.deletedAt = new Date().toISOString();
-
   await saveState();
   renderPlayers(currentStatus());
 }
@@ -653,19 +553,16 @@ async function restorePlayer(id) {
       `背番号${player.jerseyNumber}は「${duplicate.name}」が使用中です。\n` +
       '新しい背番号を入力してください。'
     );
-
     if (input === null) return;
 
     newNumber = Number(input);
-
     if (!Number.isInteger(newNumber) || newNumber < 1 || newNumber > 99) {
       alert('背番号は1〜99の整数で入力してください。');
       return;
     }
 
     if (state.players.some(item =>
-      item.status === '在籍中' &&
-      item.jerseyNumber === newNumber
+      item.status === '在籍中' && item.jerseyNumber === newNumber
     )) {
       alert(`背番号${newNumber}も使用されています。`);
       return;
@@ -693,13 +590,9 @@ async function restorePlayer(id) {
 
 function removePlayerReferences(value, playerId) {
   const referenceKeys = [
-    'playerId',
-    'scorerId',
-    'assisterId',
-    'playerOutId',
-    'playerInId',
-    'outgoingPlayerId',
-    'incomingPlayerId'
+    'playerId', 'scorerId', 'assisterId',
+    'playerOutId', 'playerInId',
+    'outgoingPlayerId', 'incomingPlayerId'
   ];
 
   if (Array.isArray(value)) {
@@ -708,9 +601,7 @@ function removePlayerReferences(value, playerId) {
         if (!item || typeof item !== 'object') return true;
 
         if (item.id === playerId &&
-            ('name' in item || 'jerseyNumber' in item)) {
-          return false;
-        }
+            ('name' in item || 'jerseyNumber' in item)) return false;
 
         return !referenceKeys.some(key => item[key] === playerId);
       })
@@ -719,15 +610,10 @@ function removePlayerReferences(value, playerId) {
 
   if (value && typeof value === 'object') {
     const result = {};
-
     Object.entries(value).forEach(([key, item]) => {
-      if (referenceKeys.includes(key) && item === playerId) {
-        return;
-      }
-
+      if (referenceKeys.includes(key) && item === playerId) return;
       result[key] = removePlayerReferences(item, playerId);
     });
-
     return result;
   }
 
@@ -755,10 +641,8 @@ async function permanentlyDeletePlayer(id) {
   }
 
   state.players = state.players.filter(item => item.id !== id);
-
   await saveState();
   renderPlayers('削除済み');
-
   alert('選手情報を完全に削除しました。');
 }
 
@@ -766,7 +650,6 @@ async function permanentlyDeletePlayer(id) {
 // 試合登録機能
 // ========================================
 
-// 大会ごとの節・ラウンド
 function getMatchStages(competition) {
   if (['N1リーグ', 'N2リーグ', 'Sリーグ', 'Fリーグ'].includes(competition)) {
     return Array.from({ length: 52 }, (_, i) => `${i + 1}節`);
@@ -777,12 +660,7 @@ function getMatchStages(competition) {
   }
 
   if (competition === 'アジアCT') {
-    return [
-      'リーグ戦 第1戦',
-      'リーグ戦 第2戦',
-      'リーグ戦 第3戦',
-      '決勝'
-    ];
+    return ['リーグ戦 第1戦', 'リーグ戦 第2戦', 'リーグ戦 第3戦', '決勝'];
   }
 
   if (competition === 'ワールドCC') {
@@ -792,19 +670,15 @@ function getMatchStages(competition) {
   return [];
 }
 
-// 在籍中の選手をポジション・背番号順で取得
 function getActivePlayers() {
   return state.players
     .filter(player => player.status === '在籍中')
     .sort((a, b) => {
-      const positionOrder =
-        POSITIONS.indexOf(a.position) - POSITIONS.indexOf(b.position);
-
-      return positionOrder || a.jerseyNumber - b.jerseyNumber;
+      const order = POSITIONS.indexOf(a.position) - POSITIONS.indexOf(b.position);
+      return order || a.jerseyNumber - b.jerseyNumber;
     });
 }
 
-// 選手選択欄を作成
 function createPlayerSelect(selectedId = '', excludedIds = []) {
   const select = document.createElement('select');
   select.className = 'match-player-select';
@@ -815,15 +689,12 @@ function createPlayerSelect(selectedId = '', excludedIds = []) {
   select.appendChild(empty);
 
   getActivePlayers().forEach(player => {
-    if (excludedIds.includes(player.id) && player.id !== selectedId) {
-      return;
-    }
+    if (excludedIds.includes(player.id) && player.id !== selectedId) return;
 
     const option = document.createElement('option');
     option.value = player.id;
     option.textContent =
       `${player.position}　${player.jerseyNumber}　${player.name}`;
-
     select.appendChild(option);
   });
 
@@ -831,7 +702,6 @@ function createPlayerSelect(selectedId = '', excludedIds = []) {
   return select;
 }
 
-// 現在選択されている選手IDを取得
 function getMatchSelections() {
   const starters = [
     ...$('match-starters').querySelectorAll('select')
@@ -844,27 +714,18 @@ function getMatchSelections() {
   return { starters, bench };
 }
 
-// 選手の重複を防ぎながら選択欄を更新
 function refreshMatchSelects() {
   const { starters, bench } = getMatchSelections();
   const selectedIds = [...starters, ...bench].filter(Boolean);
 
   $('match-starters').querySelectorAll('select').forEach((oldSelect, index) => {
-    const select = createPlayerSelect(
-      starters[index],
-      selectedIds
-    );
-
+    const select = createPlayerSelect(starters[index], selectedIds);
     select.addEventListener('change', onMatchPlayerChange);
     oldSelect.replaceWith(select);
   });
 
   $('match-bench').querySelectorAll('select').forEach((oldSelect, index) => {
-    const select = createPlayerSelect(
-      bench[index],
-      selectedIds
-    );
-
+    const select = createPlayerSelect(bench[index], selectedIds);
     select.addEventListener('change', onMatchPlayerChange);
     oldSelect.replaceWith(select);
   });
@@ -875,7 +736,6 @@ function onMatchPlayerChange() {
   saveMatchDraft();
 }
 
-// スタメン11人の入力欄を作成
 function renderStarterSlots() {
   const root = $('match-starters');
   root.innerHTML = '';
@@ -887,13 +747,11 @@ function renderStarterSlots() {
 
     const select = createPlayerSelect();
     select.addEventListener('change', onMatchPlayerChange);
-
     row.appendChild(select);
     root.appendChild(row);
   }
 }
 
-// ベンチ選手の入力欄を追加
 function addBenchSlot(selectedId = '') {
   const root = $('match-bench');
 
@@ -923,11 +781,9 @@ function addBenchSlot(selectedId = '') {
   root.appendChild(row);
 }
 
-// 大会に合わせて節・ラウンドを更新
 function updateMatchStages(selectedStage = '') {
   const competition = $('match-competition').value;
   const stageSelect = $('match-stage');
-
   stageSelect.innerHTML = '';
 
   getMatchStages(competition).forEach(stage => {
@@ -937,16 +793,14 @@ function updateMatchStages(selectedStage = '') {
     stageSelect.appendChild(option);
   });
 
-  if (
-    selectedStage &&
-    getMatchStages(competition).includes(selectedStage)
-  ) {
+  if (selectedStage && getMatchStages(competition).includes(selectedStage)) {
     stageSelect.value = selectedStage;
   }
 }
 
-// 入力途中の内容を保存
 function saveMatchDraft() {
+  if (state.liveMatch) return;
+
   const { starters, bench } = getMatchSelections();
 
   state.matchDraft = {
@@ -962,45 +816,588 @@ function saveMatchDraft() {
   });
 }
 
-// 入力途中の内容を復元
 function restoreMatchDraft() {
   const draft = state.matchDraft || {};
 
-  $('match-competition').value =
-    draft.competition || 'N1リーグ';
-
+  $('match-competition').value = draft.competition || 'N1リーグ';
   updateMatchStages(draft.stage || '');
-
   $('match-opponent').value = draft.opponent || '';
 
   renderStarterSlots();
 
-  const starters = Array.isArray(draft.starters)
-    ? draft.starters
-    : [];
+  const starters = Array.isArray(draft.starters) ? draft.starters : [];
+  const bench = Array.isArray(draft.bench) ? draft.bench : [];
 
-  const bench = Array.isArray(draft.bench)
-    ? draft.bench
-    : [];
-
-  const starterSelects = [
-    ...$('match-starters').querySelectorAll('select')
-  ];
-
+  const starterSelects = [...$('match-starters').querySelectorAll('select')];
   starterSelects.forEach((select, index) => {
     select.value = starters[index] || '';
   });
 
   $('match-bench').innerHTML = '';
-
-  bench.slice(0, 7).forEach(playerId => {
-    addBenchSlot(playerId);
-  });
-
+  bench.slice(0, 7).forEach(playerId => addBenchSlot(playerId));
   refreshMatchSelects();
 }
 
-// 保存済み試合の一覧表示
+// ========================================
+// 試合中入力画面
+// ========================================
+
+function injectLiveMatchUI() {
+  if ($('live-match-panel')) return;
+
+  const style = document.createElement('style');
+  style.id = 'live-match-style';
+  style.textContent = `
+    .live-match-panel {padding:12px 0}
+    .live-score {
+      background:#173d2a;color:white;border-radius:14px;
+      padding:18px;text-align:center;margin-bottom:14px;
+    }
+    .live-score-title {font-size:13px;opacity:.85}
+    .live-score-number {font-size:32px;font-weight:800;margin:7px 0}
+    .live-section {
+      background:white;border:1px solid #e0e8e1;
+      border-radius:12px;padding:12px;margin:12px 0;
+    }
+    .live-player {
+      border:1px solid #e2e8e3;border-radius:10px;
+      padding:10px;margin:8px 0;
+    }
+    .live-player.off-pitch {opacity:.55;background:#f2f4f2}
+    .live-player-name {font-weight:700;margin-bottom:8px}
+    .live-player-status {font-size:11px;color:#718076;margin-left:5px}
+    .live-counter-row {
+      display:grid;grid-template-columns:1fr auto auto;
+      gap:8px;align-items:center;margin:7px 0;
+    }
+    .live-counter-buttons {display:flex;gap:5px}
+    .live-counter-buttons button {min-width:42px;padding:8px 10px}
+    .live-counter-value {font-weight:700;min-width:20px;text-align:center}
+    .live-action-buttons {display:flex;gap:7px;flex-wrap:wrap}
+    .live-action-buttons button {flex:1;min-width:100px}
+    .live-log-item {
+      font-size:12px;padding:7px 0;border-bottom:1px solid #edf0ed;
+    }
+    .live-form-row {margin:8px 0}
+    .live-form-row label {display:block;font-size:12px;margin-bottom:4px}
+    .live-form-row select {width:100%}
+    .live-substitution {
+      border:1px solid #e1e8e2;border-radius:9px;
+      padding:9px;margin:7px 0;font-size:12px;
+    }
+    .live-danger {background:#a83232;color:white}
+    .live-muted {color:#718076;font-size:12px}
+  `;
+  document.head.appendChild(style);
+
+  const panel = document.createElement('div');
+  panel.id = 'live-match-panel';
+  panel.className = 'live-match-panel hidden';
+
+  $('match-module').prepend(panel);
+}
+
+function getLivePlayer(playerId) {
+  return state.liveMatch?.players.find(player => player.playerId === playerId);
+}
+
+function liveScore() {
+  const live = state.liveMatch;
+  const ownGoals = live.goalEvents.filter(goal => !goal.ownGoal).length;
+  const ownGoalsAgainst = live.goalEvents.filter(goal => goal.ownGoal).length;
+
+  return {
+    own: ownGoals,
+    opponent: live.opponentGoals + ownGoalsAgainst
+  };
+}
+
+function livePlayerLabel(player) {
+  return `${player.position} ${player.jerseyNumber} ${player.name}`;
+}
+
+function renderLiveMatch() {
+  const live = state.liveMatch;
+  const panel = $('live-match-panel');
+
+  if (!live) {
+    panel.classList.add('hidden');
+    $('match-setup').classList.remove('hidden');
+    $('match-saved-list').classList.remove('hidden');
+    return;
+  }
+
+  panel.classList.remove('hidden');
+  $('match-setup').classList.add('hidden');
+  $('match-saved-list').classList.add('hidden');
+
+  const score = liveScore();
+  const onPitch = live.players.filter(player => player.onPitch);
+  const offPitch = live.players.filter(player => !player.onPitch);
+
+  panel.innerHTML = `
+    <div class="live-score">
+      <div class="live-score-title">
+        ${escapeHTML(live.competition)}　${escapeHTML(live.stage)}
+      </div>
+      <div>${escapeHTML(live.opponent)}</div>
+      <div class="live-score-number">${score.own} - ${score.opponent}</div>
+      <div class="live-score-title">試合中</div>
+    </div>
+
+    <div class="live-section">
+      <h3>得点記録</h3>
+      <div class="live-action-buttons">
+        <button type="button" id="live-add-goal">自チームの得点</button>
+        <button type="button" id="live-add-opponent-goal" class="secondary">
+          相手の得点
+        </button>
+      </div>
+      <p class="live-muted">
+        オウンゴールは相手の得点として記録します。
+      </p>
+    </div>
+
+    <div class="live-section">
+      <h3>出場中の選手</h3>
+      <div id="live-on-pitch"></div>
+    </div>
+
+    <div class="live-section">
+      <h3>選手交代</h3>
+      <div id="live-substitution-form"></div>
+    </div>
+
+    <div class="live-section">
+      <h3>交代済みの選手</h3>
+      <div id="live-off-pitch"></div>
+    </div>
+
+    <div class="live-section">
+      <h3>試合記録</h3>
+      <div id="live-event-log"></div>
+    </div>
+
+    <div class="live-section">
+      <button type="button" id="live-finish" class="live-danger">
+        試合を終了する
+      </button>
+    </div>
+  `;
+
+  renderLivePlayerList(onPitch, $('live-on-pitch'), true);
+  renderLivePlayerList(offPitch, $('live-off-pitch'), false);
+  renderSubstitutionForm();
+  renderLiveLog();
+
+  $('live-add-goal').addEventListener('click', addGoal);
+  $('live-add-opponent-goal').addEventListener('click', addOpponentGoal);
+  $('live-finish').addEventListener('click', confirmFinishMatch);
+}
+
+function renderLivePlayerList(players, root, canScore) {
+  root.innerHTML = '';
+
+  if (!players.length) {
+    root.textContent = '該当する選手はいません。';
+    return;
+  }
+
+  players.forEach(player => {
+    const card = document.createElement('div');
+    card.className = `live-player ${player.onPitch ? '' : 'off-pitch'}`;
+
+    const heading = document.createElement('div');
+    heading.className = 'live-player-name';
+    heading.textContent = livePlayerLabel(player);
+
+    const status = document.createElement('span');
+    status.className = 'live-player-status';
+    status.textContent = player.status;
+    heading.appendChild(status);
+    card.appendChild(heading);
+
+    ['attack', 'defense', 'mistakes'].forEach(key => {
+      const labels = {
+        attack: '攻撃',
+        defense: '守備',
+        mistakes: 'ミス'
+      };
+
+      const row = document.createElement('div');
+      row.className = 'live-counter-row';
+
+      const label = document.createElement('span');
+      label.textContent = labels[key];
+
+      const value = document.createElement('span');
+      value.className = 'live-counter-value';
+      value.textContent = player[key] || 0;
+
+      const buttons = document.createElement('div');
+      buttons.className = 'live-counter-buttons';
+
+      const plus = document.createElement('button');
+      plus.type = 'button';
+      plus.textContent = '+1';
+      plus.addEventListener('click', () => changeLivePoint(player.playerId, key, 1));
+
+      const minus = document.createElement('button');
+      minus.type = 'button';
+      minus.className = 'secondary';
+      minus.textContent = '−1';
+      minus.disabled = (player[key] || 0) <= 0;
+      minus.addEventListener('click', () => changeLivePoint(player.playerId, key, -1));
+
+      buttons.append(plus, minus);
+      row.append(label, value, buttons);
+      card.appendChild(row);
+    });
+
+    const stats = document.createElement('div');
+    stats.className = 'live-muted';
+    stats.textContent =
+      `得点 ${player.goals || 0} ／ アシスト ${player.assists || 0}`;
+    card.appendChild(stats);
+
+    root.appendChild(card);
+  });
+}
+
+async function changeLivePoint(playerId, key, amount) {
+  const player = getLivePlayer(playerId);
+  if (!player || !player.onPitch) return;
+
+  player[key] = Math.max(0, (player[key] || 0) + amount);
+
+  await saveState();
+  renderLiveMatch();
+}
+
+function renderSubstitutionForm() {
+  const root = $('live-substitution-form');
+  const live = state.liveMatch;
+
+  const outgoing = live.players.filter(player => player.onPitch);
+  const incoming = live.players.filter(player =>
+    player.status === '未出場' && !player.onPitch
+  );
+
+  if (!outgoing.length || !incoming.length) {
+    root.textContent = '交代できる選手がいません。';
+    return;
+  }
+
+  const outSelect = document.createElement('select');
+  const inSelect = document.createElement('select');
+
+  outgoing.forEach(player => {
+    const option = document.createElement('option');
+    option.value = player.playerId;
+    option.textContent = livePlayerLabel(player);
+    outSelect.appendChild(option);
+  });
+
+  incoming.forEach(player => {
+    const option = document.createElement('option');
+    option.value = player.playerId;
+    option.textContent = livePlayerLabel(player);
+    inSelect.appendChild(option);
+  });
+
+  const outRow = document.createElement('div');
+  outRow.className = 'live-form-row';
+  outRow.innerHTML = '<label>交代する選手（退く選手）</label>';
+  outRow.appendChild(outSelect);
+
+  const inRow = document.createElement('div');
+  inRow.className = 'live-form-row';
+  inRow.innerHTML = '<label>交代で入る選手</label>';
+  inRow.appendChild(inSelect);
+
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = '交代を記録する';
+  button.addEventListener('click', () =>
+    makeSubstitution(outSelect.value, inSelect.value)
+  );
+
+  root.append(outRow, inRow, button);
+}
+
+async function makeSubstitution(outId, inId) {
+  const outgoing = getLivePlayer(outId);
+  const incoming = getLivePlayer(inId);
+
+  if (!outgoing || !incoming ||
+      !outgoing.onPitch ||
+      incoming.status !== '未出場' ||
+      incoming.onPitch) {
+    alert('交代する選手を確認してください。');
+    return;
+  }
+
+  if (!confirm(
+    `${outgoing.name} に代わって ${incoming.name} を出場させますか？`
+  )) return;
+
+  outgoing.onPitch = false;
+  outgoing.substitutedOff = true;
+
+  incoming.onPitch = true;
+  incoming.status = '途中出場';
+
+  state.liveMatch.substitutions.push({
+    playerOutId: outgoing.playerId,
+    playerOutName: outgoing.name,
+    playerInId: incoming.playerId,
+    playerInName: incoming.name,
+    createdAt: new Date().toISOString()
+  });
+
+  state.liveMatch.log.push({
+    type: 'substitution',
+    text: `${outgoing.name} OUT ／ ${incoming.name} IN`,
+    createdAt: new Date().toISOString()
+  });
+
+  await saveState();
+  renderLiveMatch();
+}
+
+function addGoal() {
+  const live = state.liveMatch;
+  const players = live.players.filter(player => player.onPitch);
+
+  if (!players.length) return;
+
+  const scorerOptions = players
+    .map(player => `${player.playerId}|||${player.name}`)
+    .join(';;');
+
+  const scorerId = prompt(
+    '得点した選手のIDを選択してください。\n' +
+    players.map(player =>
+      `${player.playerId}：${livePlayerLabel(player)}`
+    ).join('\n')
+  );
+
+  if (scorerId === null) return;
+
+  const scorer = players.find(player => player.playerId === scorerId.trim());
+
+  if (!scorer) {
+    alert('選手を正しく選択してください。');
+    return;
+  }
+
+  const assistChoice = prompt(
+    'アシストした選手の背番号または名前を入力してください。\n' +
+    'アシストなしの場合は「なし」と入力してください。\n\n' +
+    players
+      .filter(player => player.playerId !== scorer.playerId)
+      .map(player => `${player.jerseyNumber}：${player.name}`)
+      .join('\n')
+  );
+
+  if (assistChoice === null) return;
+
+  let assister = null;
+  const normalized = assistChoice.trim();
+
+  if (normalized !== 'なし' && normalized !== '') {
+    assister = players.find(player =>
+      player.playerId !== scorer.playerId &&
+      (String(player.jerseyNumber) === normalized ||
+       player.name === normalized)
+    );
+
+    if (!assister) {
+      alert('アシスト選手を確認できませんでした。');
+      return;
+    }
+  }
+
+  const ownGoal = confirm(
+    'この得点はオウンゴールですか？\n\n' +
+    '「キャンセル」を押すと通常の得点として記録します。'
+  );
+
+  const event = {
+    id: crypto.randomUUID(),
+    scorerId: scorer.playerId,
+    scorerName: scorer.name,
+    assisterId: assister?.playerId || null,
+    assisterName: assister?.name || '',
+    ownGoal,
+    createdAt: new Date().toISOString()
+  };
+
+  live.goalEvents.push(event);
+
+  if (!ownGoal) {
+    scorer.goals = (scorer.goals || 0) + 1;
+    if (assister) assister.assists = (assister.assists || 0) + 1;
+  }
+
+  live.log.push({
+    type: 'goal',
+    text: ownGoal
+      ? `オウンゴール：${scorer.name}`
+      : `得点：${scorer.name}${assister ? `（アシスト：${assister.name}）` : ''}`,
+    createdAt: new Date().toISOString()
+  });
+
+  saveState().then(renderLiveMatch);
+}
+
+async function addOpponentGoal() {
+  state.liveMatch.opponentGoals++;
+  state.liveMatch.log.push({
+    type: 'opponentGoal',
+    text: '相手チームの得点',
+    createdAt: new Date().toISOString()
+  });
+
+  await saveState();
+  renderLiveMatch();
+}
+
+function renderLiveLog() {
+  const root = $('live-event-log');
+  const log = state.liveMatch.log || [];
+
+  if (!log.length) {
+    root.textContent = 'まだ記録はありません。';
+    return;
+  }
+
+  root.innerHTML = '';
+
+  [...log].reverse().forEach(item => {
+    const row = document.createElement('div');
+    row.className = 'live-log-item';
+    row.textContent = item.text;
+    root.appendChild(row);
+  });
+}
+
+// ========================================
+// 試合開始・終了
+// ========================================
+
+async function startMatch(matchId) {
+  if (state.liveMatch) {
+    alert('すでに試合中です。');
+    renderLiveMatch();
+    return;
+  }
+
+  const match = state.matches.find(item => item.id === matchId);
+  if (!match) return;
+
+  if (match.status !== 'メンバー登録済み') {
+    alert('この試合は開始できません。');
+    return;
+  }
+
+  if (!confirm(
+    `${match.competition} ${match.stage}\n` +
+    `対戦相手：${match.opponent}\n\n試合を開始しますか？`
+  )) return;
+
+  const players = [
+    ...match.starters.map(player => ({
+      ...clone(player),
+      status: '出場',
+      onPitch: true,
+      substitutedOff: false,
+      attack: 0,
+      defense: 0,
+      mistakes: 0,
+      goals: 0,
+      assists: 0
+    })),
+    ...match.bench.map(player => ({
+      ...clone(player),
+      status: '未出場',
+      onPitch: false,
+      substitutedOff: false,
+      attack: 0,
+      defense: 0,
+      mistakes: 0,
+      goals: 0,
+      assists: 0
+    }))
+  ];
+
+  state.liveMatch = {
+    matchId: match.id,
+    competition: match.competition,
+    stage: match.stage,
+    opponent: match.opponent,
+    players,
+    goalEvents: [],
+    opponentGoals: 0,
+    substitutions: [],
+    log: [],
+    startedAt: new Date().toISOString()
+  };
+
+  match.status = '試合中';
+
+  await saveState();
+  renderLiveMatch();
+}
+
+async function confirmFinishMatch() {
+  const live = state.liveMatch;
+  if (!live) return;
+
+  const score = liveScore();
+
+  const confirmed = confirm(
+    `試合を終了しますか？\n\n` +
+    `${live.competition} ${live.stage}\n` +
+    `対戦相手：${live.opponent}\n` +
+    `現在のスコア：${score.own} - ${score.opponent}\n\n` +
+    '「キャンセル」を押すと試合中の画面に戻ります。'
+  );
+
+  if (!confirmed) return;
+
+  const match = state.matches.find(item => item.id === live.matchId);
+  if (!match) {
+    alert('対象の試合が見つかりません。');
+    return;
+  }
+
+  match.status = '試合終了・評価待ち';
+  match.finishedAt = new Date().toISOString();
+  match.score = {
+    own: score.own,
+    opponent: score.opponent
+  };
+  match.liveData = clone(live);
+
+  state.liveMatch = null;
+
+  await saveState();
+
+  renderLiveMatch();
+  renderSavedMatches();
+
+  alert(
+    `試合を終了しました。\n` +
+    `スコア：${score.own} - ${score.opponent}\n\n` +
+    '次の段階で試合後の選手評価を入力します。'
+  );
+}
+
+// ========================================
+// 保存済み試合一覧
+// ========================================
+
 function renderSavedMatches() {
   const root = $('match-saved-list');
   root.innerHTML = '';
@@ -1026,8 +1423,7 @@ function renderSavedMatches() {
       panel.className = 'panel';
 
       const title = document.createElement('strong');
-      title.textContent =
-        `${match.competition}　${match.stage}`;
+      title.textContent = `${match.competition}　${match.stage}`;
 
       const opponent = document.createElement('p');
       opponent.textContent = `対戦相手：${match.opponent}`;
@@ -1036,17 +1432,37 @@ function renderSavedMatches() {
       members.textContent =
         `スタメン ${match.starters.length}人 ／ ベンチ ${match.bench.length}人`;
 
-      panel.append(title, opponent, members);
+      const status = document.createElement('p');
+      status.textContent = `状態：${match.status || 'メンバー登録済み'}`;
+
+      panel.append(title, opponent, members, status);
+
+      if (match.status === 'メンバー登録済み') {
+        const start = document.createElement('button');
+        start.type = 'button';
+        start.textContent = '試合開始';
+        start.addEventListener('click', () => startMatch(match.id));
+        panel.appendChild(start);
+      } else if (match.status === '試合終了・評価待ち') {
+        const score = document.createElement('p');
+        score.textContent =
+          `試合結果：${match.score?.own ?? 0} - ${match.score?.opponent ?? 0}`;
+        panel.appendChild(score);
+      }
+
       root.appendChild(panel);
     });
 }
 
-// 試合情報を保存
 async function saveMatch() {
+  if (state.liveMatch) {
+    alert('試合中は新しい試合を登録できません。');
+    return;
+  }
+
   const competition = $('match-competition').value;
   const stage = $('match-stage').value;
   const opponent = $('match-opponent').value.trim();
-
   const { starters, bench } = getMatchSelections();
 
   if (!opponent) {
@@ -1075,7 +1491,6 @@ async function saveMatch() {
 
   const makeSnapshot = id => {
     const player = state.players.find(item => item.id === id);
-
     return {
       playerId: player.id,
       name: player.name,
@@ -1121,7 +1536,6 @@ async function saveMatch() {
   }
 }
 
-// 試合登録画面の初期化
 function initMatchModule() {
   $('match-competition').addEventListener('change', () => {
     updateMatchStages();
@@ -1129,7 +1543,6 @@ function initMatchModule() {
   });
 
   $('match-stage').addEventListener('change', saveMatchDraft);
-
   $('match-opponent').addEventListener('input', saveMatchDraft);
 
   $('match-add-bench').addEventListener('click', () => {
@@ -1172,6 +1585,11 @@ function exportBackup() {
 }
 
 async function importBackup() {
+  if (state.liveMatch) {
+    alert('試合中はバックアップを復元できません。');
+    return;
+  }
+
   const file = $('import-file').files[0];
 
   if (!file) {
@@ -1210,7 +1628,7 @@ async function importBackup() {
       settings: {
         season: parsed.data.settings?.season || ''
       },
-      schemaVersion: 3
+      schemaVersion: 4
     };
 
     await saveState();
@@ -1219,6 +1637,8 @@ async function importBackup() {
     renderPlayers('在籍中');
     restoreMatchDraft();
     renderSavedMatches();
+
+    if (state.liveMatch) renderLiveMatch();
 
     alert('バックアップを復元しました。');
   } catch (error) {
@@ -1267,14 +1687,20 @@ async function init() {
         settings: {
           season: saved.settings?.season || ''
         },
-        schemaVersion: 3
+        schemaVersion: 4
       };
     }
 
     injectPlayerManagementUI();
+    injectLiveMatchUI();
     bindEvents();
     renderPlayers('在籍中');
     initMatchModule();
+
+    if (state.liveMatch) {
+      renderLiveMatch();
+      switchTab('matches');
+    }
 
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('./sw.js')
