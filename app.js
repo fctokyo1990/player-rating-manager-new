@@ -1610,6 +1610,32 @@ function injectPostMatchUI() {
   $('match-module').insertBefore(panel, $('match-saved-list'));
 }
 
+// 10点満点の評価。過去の主観評価は変更せず、表示時に再計算する。
+const RATING_WEIGHTS = {
+  FW: [1.5, 1, .20, .15, .5, .10],
+  MF: [1.1, 1.2, .25, .35, .5, .25],
+  DF: [.7, .7, .15, .55, .5, .8],
+  GK: [.2, .3, .10, .5, .6, 1.2]
+};
+function calculateRating(match, player, subjective) {
+  if (!player || !RATING_WEIGHTS[player.position]) return null;
+  const [g,a,at,d,m,c] = RATING_WEIGHTS[player.position];
+  const count = key => Math.max(0, Number(player[key]) || 0);
+  const cleanSheet = match.score?.opponent === 0 ? c : 0;
+  const automatic = Math.min(10, Math.max(1, 5 + count('goals')*g +
+    count('assists')*a + count('attack')*at + count('defense')*d -
+    count('mistakes')*m + cleanSheet));
+  const valid = Number.isInteger(subjective) && subjective >= 1 && subjective <= 5;
+  return { automatic, cleanSheet, subjective: valid ? subjective : null,
+    total: valid ? Math.round((automatic*.7 + subjective*2*.3)*10)/10 : null };
+}
+function savedRatingBreakdown(match, rating) {
+  if (rating.ratingNone || rating.rating == null) return null;
+  if (rating.ratingBreakdown?.total != null) return rating.ratingBreakdown;
+  const player = match.liveData?.players?.find(p => p.playerId === rating.playerId);
+  return calculateRating(match, player && {...player, position: rating.position || player.position}, Number(rating.rating));
+}
+
 function getAppearedPlayers(match) {
   const players = match.liveData?.players || [];
 
@@ -1676,7 +1702,7 @@ function renderRatingPanel(match) {
   const description = document.createElement('p');
   description.className = 'match-detail-muted';
   description.textContent =
-    '出場した選手を評価してください。評価しない場合は「評価なし」を選択できます。';
+    '主観評価を1〜5で入力してください。総合評価は自動70％・主観30％の10点満点です。評価なしも選択できます。';
   section.appendChild(description);
 
   const ratedCount = players.filter(player =>
@@ -1749,7 +1775,13 @@ function renderRatingPanel(match) {
       });
 
       buttons.appendChild(noneButton);
-      card.append(name, info, buttons);
+      const preview = document.createElement('div');
+      preview.className = 'rating-player-info';
+      const breakdown = calculateRating(match, player, current);
+      if (breakdown) {
+        preview.textContent = `自動 ${breakdown.automatic.toFixed(2)} ／ 無失点加算 +${breakdown.cleanSheet.toFixed(2)} ／ 総合 ${current === 'none' ? '評価なし' : breakdown.total == null ? '未入力' : breakdown.total.toFixed(1)}`;
+      }
+      card.append(name, info, buttons, preview);
       section.appendChild(card);
     });
   });
@@ -1852,7 +1884,8 @@ async function confirmPlayerRatings(matchId) {
       position: player.position,
       status: player.status,
       rating: value === 'none' ? null : value,
-      ratingNone: value === 'none'
+      ratingNone: value === 'none',
+      ratingBreakdown: value === 'none' ? null : calculateRating(match, player, value)
     };
   });
 
@@ -2029,9 +2062,9 @@ function renderMatchDetail(match) {
         `${rating.jerseyNumber} ${rating.name}`;
 
       const right = document.createElement('span');
-      right.textContent = rating.ratingNone
-        ? '評価なし'
-        : `${rating.rating}`;
+      const breakdown = savedRatingBreakdown(match, rating);
+      right.textContent = rating.ratingNone ? '評価なし' : breakdown?.total == null
+        ? '総合評価算出不可' : `総合 ${breakdown.total.toFixed(1)} / 10（自動 ${breakdown.automatic.toFixed(2)}・主観 ${breakdown.subjective}/5・無失点 +${breakdown.cleanSheet.toFixed(2)}）`;
 
       row.append(left, right);
       section.appendChild(row);
@@ -2954,12 +2987,13 @@ function getPlayerStatistics() {
       stats.position = rating.position || livePlayer.position || stats.position;
 
       addStatsValue(stats, livePlayer);
+      const totalRating = savedRatingBreakdown(match, rating)?.total ?? null;
 
       if (rating.ratingNone || rating.rating === null ||
           rating.rating === undefined) {
         stats.ratingNoneCount++;
       } else {
-        const numericRating = Number(rating.rating);
+        const numericRating = totalRating;
         if (Number.isFinite(numericRating)) {
           stats.ratingTotal += numericRating;
           stats.ratingCount++;
@@ -2985,7 +3019,7 @@ function getPlayerStatistics() {
           rating.rating === undefined) {
         competitionStats.ratingNoneCount++;
       } else {
-        const numericRating = Number(rating.rating);
+        const numericRating = totalRating;
         if (Number.isFinite(numericRating)) {
           competitionStats.ratingTotal += numericRating;
           competitionStats.ratingCount++;
@@ -3001,7 +3035,7 @@ function getPlayerStatistics() {
         opponent: match.opponent || '',
         score: match.score || { own: 0, opponent: 0 },
         status: rating.status || livePlayer.status || '',
-        rating: rating.ratingNone ? null : rating.rating,
+        rating: totalRating,
         ratingNone: Boolean(rating.ratingNone),
         goals: Number(livePlayer.goals) || 0,
         assists: Number(livePlayer.assists) || 0,
@@ -3060,7 +3094,7 @@ function renderRanking() {
   list.id = 'ranking-list';
 
   const categories = [
-    { key: 'average', label: '平均評価' },
+    { key: 'average', label: '平均評価（10点満点）' },
     { key: 'goals', label: '得点' },
     { key: 'assists', label: 'アシスト' }
   ];
@@ -3345,7 +3379,7 @@ function renderPlayerStatistics(stats) {
       ? '評価なし'
       : item.rating === null || item.rating === undefined
         ? '評価未登録'
-        : `評価 ${item.rating}`;
+        : `総合評価 ${item.rating.toFixed(1)} / 10`;
 
     detail.textContent =
       `${ratingText} ／ ${item.status}\n` +
