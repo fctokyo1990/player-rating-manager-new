@@ -245,6 +245,10 @@ function switchTab(tab) {
     view.classList.toggle('active', view.id === `view-${tab}`);
   });
 
+  if (tab === 'matches') {
+    window.refreshMatchFormation?.();
+  }
+
   if (tab === 'ranking') {
     renderRanking();
   }
@@ -1311,7 +1315,7 @@ function getActivePlayers() {
     });
 }
 
-function createPlayerSelect(selectedId = '', excludedIds = []) {
+function createPlayerSelect(selectedId = '', excludedIds = [], preferred = '') {
   const select = document.createElement('select');
   select.className = 'match-player-select';
 
@@ -1320,7 +1324,7 @@ function createPlayerSelect(selectedId = '', excludedIds = []) {
   empty.textContent = '選手を選択';
   select.appendChild(empty);
 
-  getActivePlayers().forEach(player => {
+  getActivePlayers().sort((a,b) => Number(b.position === preferred) - Number(a.position === preferred)).forEach(player => {
     if (excludedIds.includes(player.id) && player.id !== selectedId) return;
 
     const option = document.createElement('option');
@@ -1351,7 +1355,7 @@ function refreshMatchSelects() {
   const selectedIds = [...starters, ...bench].filter(Boolean);
 
   $('match-starters').querySelectorAll('select').forEach((oldSelect, index) => {
-    const select = createPlayerSelect(starters[index], selectedIds);
+    const select = createPlayerSelect(starters[index], selectedIds, window.matchSlotPosition?.(index));
     select.addEventListener('change', onMatchPlayerChange);
     oldSelect.replaceWith(select);
   });
@@ -1366,6 +1370,7 @@ function refreshMatchSelects() {
 function onMatchPlayerChange() {
   refreshMatchSelects();
   saveMatchDraft();
+  window.refreshMatchFormation?.();
 }
 
 function renderStarterSlots() {
@@ -1440,7 +1445,8 @@ function saveMatchDraft() {
     stage: $('match-stage').value,
     opponent: $('match-opponent').value,
     starters,
-    bench
+    bench,
+    formation: window.getMatchFormation?.() || state.matchDraft?.formation || null
   };
 
   saveState().catch(error => {
@@ -1468,6 +1474,7 @@ function restoreMatchDraft() {
   $('match-bench').innerHTML = '';
   bench.slice(0, 7).forEach(playerId => addBenchSlot(playerId));
   refreshMatchSelects();
+  window.restoreMatchFormation?.();
 }
 
 // ========================================
@@ -1862,6 +1869,8 @@ function renderMatchDetail(match) {
 
   const section = document.createElement('div');
   section.className = 'post-match-section';
+
+  window.appendMatchFormation?.(section, match);
 
   const goalHeading = document.createElement('h3');
   goalHeading.textContent = '得点記録';
@@ -2544,6 +2553,11 @@ function renderSavedMatches() {
       status.textContent = `状態：${match.status || 'メンバー登録済み'}`;
 
       panel.append(title, opponent, members, status);
+      if (match.formation) {
+        const info = document.createElement('p');
+        info.textContent = `フォーメーション：${match.formation.name}`;
+        panel.appendChild(info);
+      }
 
       if (match.status === 'メンバー登録済み') {
         const start = document.createElement('button');
@@ -2592,7 +2606,8 @@ async function saveMatch() {
   const competition = $('match-competition').value;
   const stage = $('match-stage').value;
   const opponent = $('match-opponent').value.trim();
-  const { starters, bench } = getMatchSelections();
+  const { starters, bench: rawBench } = getMatchSelections();
+  const bench = rawBench.filter(Boolean);
 
   if (!opponent) {
     alert('対戦相手を入力してください。');
@@ -2633,12 +2648,14 @@ async function saveMatch() {
     competition,
     stage,
     opponent,
-    starters: starters.map(makeSnapshot),
+    formation: window.getMatchFormation?.() || null,
+    starters: starters.map((id, formationSlot) => ({...makeSnapshot(id), formationSlot})),
     bench: bench.filter(Boolean).map(makeSnapshot),
     createdAt: new Date().toISOString(),
     status: 'メンバー登録済み'
   };
 
+  const previousDraft = state.matchDraft;
   state.matches.push(match);
 
   state.matchDraft = {
@@ -2655,11 +2672,13 @@ async function saveMatch() {
     $('match-opponent').value = '';
     renderStarterSlots();
     $('match-bench').innerHTML = '';
+    window.restoreMatchFormation?.();
     renderSavedMatches();
 
     alert('試合情報を保存しました。');
   } catch (error) {
     state.matches = state.matches.filter(item => item.id !== match.id);
+    state.matchDraft = previousDraft;
     alert('保存に失敗しました。もう一度お試しください。');
     console.error(error);
   }
@@ -3453,11 +3472,10 @@ async function init() {
 
     bindEvents();
     renderPlayers('在籍中');
-    initMatchModule();
-
     if (typeof window.initFormationFeature === 'function') {
       window.initFormationFeature();
     }
+    initMatchModule();
 
     renderRanking();
 
