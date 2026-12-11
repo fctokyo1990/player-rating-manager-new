@@ -1785,6 +1785,29 @@ function renderRatingPanel(match) {
   panel.appendChild(section);
 }
 
+// 次回試合の下書き作成（確定済み試合やパターンは変更しない）
+function buildNextMatchDraft(match, keepFormation, keepMembers, activeIds) {
+  const stages = getMatchStages(match.competition);
+  const index = stages.indexOf(match.stage);
+  const used = new Set();
+  let excluded = 0;
+  const clean = member => {
+    const id = member?.playerId;
+    if (!id) return '';
+    if (!activeIds.has(id) || used.has(id)) { excluded++; return ''; }
+    used.add(id);
+    return id;
+  };
+  const starters = keepMembers ? Array.from({length: 11}, (_, i) => clean(match.starters?.[i])) : [];
+  const bench = keepMembers ? (match.bench || []).slice(0, 7).map(clean) : [];
+  return { excluded, draft: {
+    competition: match.competition,
+    stage: index >= 0 && index + 1 < stages.length ? stages[index + 1] : match.stage,
+    opponent: '', starters, bench,
+    formation: keepFormation && match.formation ? JSON.parse(JSON.stringify(match.formation)) : null
+  }};
+}
+
 async function confirmPlayerRatings(matchId) {
   const match = state.matches.find(item => item.id === matchId);
   if (!match) return;
@@ -1805,6 +1828,20 @@ async function confirmPlayerRatings(matchId) {
 
   if (!confirm('入力した選手評価を確定しますか？')) return;
 
+  // 既に入力した別の試合の下書きを無断で上書きしない。
+  const oldDraft = state.matchDraft;
+  const hasDraft = Boolean(oldDraft?.opponent?.trim() ||
+    oldDraft?.starters?.some(Boolean) || oldDraft?.bench?.some(Boolean) ||
+    (oldDraft && (oldDraft.competition !== match.competition || oldDraft.stage !== match.stage || oldDraft.formation)));
+  const prepareNext = !state.liveMatch && (!hasDraft || confirm('入力中の次回試合情報を置き換えますか？ キャンセルすると現在の入力を保持します。'));
+  let next = null;
+  if (prepareNext) {
+    const keepFormation = Boolean(match.formation) && confirm('前の試合のフォーメーションを引き継ぎますか？');
+    const keepMembers = confirm('前の試合のスタメン・ベンチを引き継ぎますか？');
+    next = buildNextMatchDraft(match, keepFormation, keepMembers, new Set(getActivePlayers().map(p => p.id)));
+  }
+  const oldMatch = JSON.parse(JSON.stringify(match));
+
   match.ratings = players.map(player => {
     const value = match.ratingDraft[player.playerId];
 
@@ -1823,13 +1860,22 @@ async function confirmPlayerRatings(matchId) {
   match.ratedAt = new Date().toISOString();
   delete match.ratingDraft;
 
-  await saveState();
-
+  if (next) state.matchDraft = next.draft;
+  try {
+    await saveState();
+  } catch (error) {
+    Object.keys(match).forEach(key => delete match[key]);
+    Object.assign(match, oldMatch);
+    state.matchDraft = oldDraft;
+    alert('評価の保存に失敗しました。再度お試しください。');
+    return;
+  }
+  if (next) restoreMatchDraft();
   $('post-match-panel').classList.add('hidden');
   renderSavedMatches();
   renderRanking();
+  alert('選手評価を確定しました。' + (next ? `\n次回：${next.draft.competition} ${next.draft.stage}` + (next.excluded ? `\n在籍中ではない選手など ${next.excluded}人を除外しました。` : '') : ''));
 
-  alert('選手評価を確定しました。');
 }
 
 // ========================================
