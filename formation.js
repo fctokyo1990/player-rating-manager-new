@@ -473,6 +473,128 @@
     render();
   }
 
+
+  let matchLayout = null;
+  let patternId = '';
+  const valid = layout => layout && Array.isArray(layout.positions) && layout.positions.length === 11;
+  function layoutOf(template) {
+    return { templateId: template.id, name: template.name, positions: clone(template.positions) };
+  }
+  function defaultLayout() {
+    ensureFormations();
+    return layoutOf(state.formations[0]);
+  }
+  function button(label, fn) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'secondary'; b.textContent = label;
+    b.addEventListener('click', fn); return b;
+  }
+  function pitchFor(layout, players, editable) {
+    const pitch = document.createElement('div');
+    pitch.className = 'formation-pitch';
+    if (!editable) pitch.style.touchAction = 'auto';
+    ['formation-center-circle','formation-box-top','formation-box-bottom'].forEach(c => {
+      const e = document.createElement('div'); e.className = c; pitch.appendChild(e);
+    });
+    layout.positions.forEach((slot,i) => {
+      const p = players[i];
+      const marker = document.createElement('div');
+      marker.className = 'formation-player';
+      Object.assign(marker.style,{left:`${slot.x}%`,top:`${slot.y}%`,width:'64px',height:'38px',borderRadius:'9px',overflow:'hidden'});
+      const name = document.createElement('span');
+      name.style.cssText = 'max-width:60px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+      name.textContent = p ? `${p.jerseyNumber} ${p.name}` : '未選択';
+      const pos = document.createElement('small'); pos.textContent = slot.position;
+      marker.append(name,pos); pitch.appendChild(marker);
+      if (!editable) return;
+      let active = null;
+      marker.addEventListener('pointerdown', e => { active=e.pointerId; marker.setPointerCapture(active); });
+      marker.addEventListener('pointermove', e => {
+        if(active !== e.pointerId) return;
+        const r=pitch.getBoundingClientRect();
+        const mx= Math.min(49, 34/r.width*100), my=Math.min(49,21/r.height*100);
+        slot.x=Math.max(mx,Math.min(100-mx,(e.clientX-r.left)/r.width*100));
+        slot.y=Math.max(my,Math.min(100-my,(e.clientY-r.top)/r.height*100));
+        marker.style.left=`${slot.x}%`; marker.style.top=`${slot.y}%`;
+      });
+      const end = e => { if(active !== e.pointerId) return; active=null; saveMatchDraft(); };
+      marker.addEventListener('pointerup',end); marker.addEventListener('pointercancel',end);
+    });
+    return pitch;
+  }
+  function applyMembers(starters, bench) {
+    const active = new Set(getActivePlayers().map(p=>p.id));
+    const used = new Set(); let missing=0;
+    const clean = id => { if(!id) return ''; if(!active.has(id)||used.has(id)){missing++;return '';} used.add(id);return id; };
+    const ids=Array.from({length:11},(_,i)=>clean(starters[i]));
+    const subs=bench.slice(0,7).map(clean).filter(Boolean);
+    renderStarterSlots();
+    [...$('match-starters').querySelectorAll('select')].forEach((s,i)=>s.value=ids[i]);
+    $('match-bench').innerHTML=''; subs.forEach(id=>addBenchSlot(id));
+    refreshMatchSelects(); saveMatchDraft(); refreshMatchFormation();
+    if(missing) alert(`${missing}人は在籍中ではないか重複しているため除外しました。`);
+  }
+  function autoArrange(ids) {
+    const remaining=ids.filter(Boolean); const result=Array(11).fill('');
+    matchLayout.positions.forEach((slot,i)=>{
+      const j=remaining.findIndex(id=>state.players.find(p=>p.id===id)?.position===slot.position);
+      if(j>=0) result[i]=remaining.splice(j,1)[0];
+    });
+    return result.map(id=>id||remaining.shift()||'');
+  }
+  function refreshMatchFormation() {
+    if (!$('match-starters') || !$('match-setup')) return;
+    if (!valid(matchLayout)) matchLayout=defaultLayout();
+    let root=$('match-formation-editor');
+    if(!root){root=document.createElement('div');root.id='match-formation-editor';$('match-starters').before(root);}
+    root.replaceChildren();
+    const title=document.createElement('h3');title.textContent='フォーメーション・配置';root.appendChild(title);
+    const select=document.createElement('select');
+    state.formations.forEach(t=>select.add(new Option(t.name,t.id)));
+    if(!state.formations.some(t=>t.id===matchLayout.templateId)) select.add(new Option(matchLayout.name+'（保存済み）','saved'));
+    select.value=state.formations.some(t=>t.id===matchLayout.templateId)?matchLayout.templateId:'saved';
+    select.addEventListener('change',()=>{
+      const t=state.formations.find(t=>t.id===select.value);if(!t)return;
+      const {starters,bench}=getMatchSelections();matchLayout=layoutOf(t);applyMembers(autoArrange(starters),bench);
+    });
+    root.appendChild(select);
+    const {starters,bench}=getMatchSelections();
+    root.appendChild(pitchFor(matchLayout,starters.map(id=>state.players.find(p=>p.id===id)),true));
+    root.appendChild(button('ポジションに合わせて自動配置',()=>applyMembers(autoArrange(starters),bench)));
+    const note=document.createElement('p');note.textContent='選手を選択するとピッチに反映されます。指で配置を移動できます。';root.appendChild(note);
+    [...$('match-starters').querySelectorAll('label')].forEach((row,i)=>{
+      if(row.firstChild?.nodeType===3) row.firstChild.textContent=`${matchLayout.positions[i]?.position||''} ${i+1}`;
+    });
+    const patterns=document.createElement('select');patterns.add(new Option('登録パターンを選択',''));
+    (state.lineupPatterns||[]).filter(p=>valid(p.formation)).forEach(p=>patterns.add(new Option(p.name,p.id)));
+    patterns.value=patternId;patterns.addEventListener('change',()=>{patternId=patterns.value;});root.appendChild(patterns);
+    const controls=document.createElement('div');controls.className='formation-controls';
+    controls.append(button('パターンを保存',async()=>{
+      const m=getMatchSelections();if(m.starters.length!==11||m.starters.some(id=>!id)){alert('スタメン11人を選択してください。');return;}
+      const name=prompt('パターン名を入力してください。')?.trim();if(!name)return;
+      if(state.lineupPatterns.some(p=>p.name===name)){alert('同じ名前のパターンがあります。');return;}
+      const p={id:createId(),name,formation:clone(matchLayout),starters:m.starters.map(playerId=>({playerId})),bench:m.bench.filter(Boolean).map(playerId=>({playerId}))};
+      state.lineupPatterns.push(p);patternId=p.id;await saveState();refreshMatchFormation();
+    }),button('パターンを読み込む',()=>{
+      const p=state.lineupPatterns.find(p=>p.id===patternId);if(!p||!valid(p.formation))return;
+      if(!confirm('現在のスタメン・ベンチ・配置を置き換えますか？'))return;
+      matchLayout=clone(p.formation);applyMembers(p.starters.map(x=>x.playerId),p.bench.map(x=>x.playerId));
+    }),button('パターンを削除',async()=>{
+      if(!patternId||!confirm('選択したパターンを削除しますか？'))return;
+      state.lineupPatterns=state.lineupPatterns.filter(p=>p.id!==patternId);patternId='';await saveState();refreshMatchFormation();
+    }));root.appendChild(controls);
+  }
+  window.getMatchFormation=()=>valid(matchLayout)?clone(matchLayout):null;
+  window.matchSlotPosition=i=>matchLayout?.positions[i]?.position||'';
+  window.refreshMatchFormation=()=>{refreshMatchFormation();refreshMatchSelects();};
+  window.restoreMatchFormation=()=>{
+    matchLayout=valid(state.matchDraft?.formation)?clone(state.matchDraft.formation):defaultLayout();
+    refreshMatchFormation();refreshMatchSelects();
+  };
+  window.appendMatchFormation=(root,match)=>{
+    if(!valid(match.formation))return;
+    const h=document.createElement('h3');h.textContent=`開始時のフォーメーション：${match.formation.name}`;root.append(h,pitchFor(match.formation,match.formation.positions.map((s,i)=>match.starters.find(p=>p.formationSlot===i)),false));
+  };
   window.initFormationFeature = function() {
     ensureFormations();
     render();
