@@ -1,4 +1,4 @@
-const CACHE_NAME = 'player-rating-new-v8';
+const CACHE_NAME = 'player-rating-new-v9';
 
 const ASSETS = [
   './',
