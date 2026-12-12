@@ -489,7 +489,7 @@
     b.type = 'button'; b.className = 'secondary'; b.textContent = label;
     b.addEventListener('click', fn); return b;
   }
-  function pitchFor(layout, players, editable) {
+  function pitchFor(layout, players, editable, onMove = saveMatchDraft) {
     const pitch = document.createElement('div');
     pitch.className = 'formation-pitch';
     if (!editable) pitch.style.touchAction = 'auto';
@@ -517,7 +517,7 @@
         slot.y=Math.max(my,Math.min(100-my,(e.clientY-r.top)/r.height*100));
         marker.style.left=`${slot.x}%`; marker.style.top=`${slot.y}%`;
       });
-      const end = e => { if(active !== e.pointerId) return; active=null; saveMatchDraft(); };
+      const end = e => { if(active !== e.pointerId) return; active=null; onMove(); };
       marker.addEventListener('pointerup',end); marker.addEventListener('pointercancel',end);
     });
     return pitch;
@@ -603,5 +603,6 @@
     });
   };
 
+  window.createRecordEditPitch = (layout, players) => pitchFor(layout, players, true, () => {});
   window.renderFormationManager = render;
 })();
