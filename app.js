@@ -2364,7 +2364,7 @@ async function makeSubstitution(outId, inId) {
 function addGoal() {
   const live = state.liveMatch;
   if (!live || document.getElementById('goal-picker')) return;
-  const players = live.players.filter(p => p.onPitch).sort((a,b)=>a.jerseyNumber-b.jerseyNumber);
+  const players = live.players.filter(p => p.onPitch).sort((a,b)=>POSITIONS.indexOf(a.position)-POSITIONS.indexOf(b.position)||a.jerseyNumber-b.jerseyNumber);
   if (!players.length) return;
   const dialog = document.createElement('dialog');
   dialog.id = 'goal-picker';
@@ -2543,16 +2543,25 @@ async function confirmFinishMatch() {
   const live = state.liveMatch;
   if (!live) return;
 
-  if (document.getElementById('record-editor')) return;
+  if (document.getElementById('finish-score-dialog')) return;
+  const score = await requestFinalScore(live, liveScore());
+  if (!score || state.liveMatch !== live) return;
+
   const match = state.matches.find(item => item.id === live.matchId);
-  if (!match) return;
-  const edited = await editMatchRecord(match, live);
-  if (!edited || state.liveMatch !== live) return;
+  if (!match) {
+    alert('対象の試合が見つかりません。');
+    return;
+  }
+
   const previousMatch = clone(match);
-  Object.assign(match, edited);
   match.status = '試合終了・評価待ち';
   match.finishedAt = new Date().toISOString();
-  const score = match.score;
+  match.score = {
+    own: score.own,
+    opponent: score.opponent
+  };
+  match.liveData = clone(live);
+  match.ratingDraft = {};
 
   state.liveMatch = null;
 
@@ -3604,30 +3613,33 @@ function editMatchRecord(source, live = null) {
     el('h3','開始時のフォーメーション');
     const layouts=[draft.formation,...state.formations].filter(x=>x?.positions?.length===11);
     const layoutSelect=select('フォーメーション',layouts.map((x,i)=>[String(i),x.name]),'0');
-    const coords=el('div');let layout=null,coordinateFields=[];
-    function drawLayout(){layout=layouts[Number(layoutSelect.value)]?clone(layouts[Number(layoutSelect.value)]):null;coords.replaceChildren();coordinateFields=[];layout?.positions.forEach((p,i)=>{const row=el('div',`${i+1} ${p.position}`,coords);const x=field('横位置 %',p.x,'number',row),y=field('縦位置 %',p.y,'number',row);[x,y].forEach(n=>{n.max=100;n.step='0.1';});coordinateFields.push([x,y]);});}layoutSelect.onchange=drawLayout;drawLayout();
+    const coords=el('div');let layout=null;
+    function drawLayout(){layout=layouts[Number(layoutSelect.value)]?clone(layouts[Number(layoutSelect.value)]):null;refreshPitch();}
+    function refreshPitch(){coords.replaceChildren();if(layout)coords.append(window.createRecordEditPitch(layout,starters.map(n=>pool.get(n.value))));}
+    layoutSelect.onchange=drawLayout;
     el('h3','スタメン・ベンチ');
     const starters=Array.from({length:11},(_,i)=>select(`スタメン ${i+1}`,options,draft.starters?.[i]?.playerId));
     const bench=Array.from({length:7},(_,i)=>select(`ベンチ ${i+1}`,options,draft.bench?.[i]?.playerId));
+    drawLayout();
     el('h3','交代記録（順番どおり）');const subsRoot=el('div');const subs=[];
-    function addSub(s={}){const row=el('div','',subsRoot),out=select('OUT',options,s.playerOutId,row),inn=select('IN',options,s.playerInId,row);const item={row,out,inn};subs.push(item);button('交代を削除',()=>{subs.splice(subs.indexOf(item),1);row.remove();},row);}
-    (data.substitutions||[]).forEach(addSub);button('交代を追加',()=>addSub());
+    function addSub(s={}){const row=el('div','',subsRoot),out=select('OUT',options,s.playerOutId,row),inn=select('IN',options,s.playerInId,row);const item={row,out,inn};subs.push(item);button('交代を削除',()=>{subs.splice(subs.indexOf(item),1);row.remove();syncPoints();},row);out.onchange=inn.onchange=()=>syncPoints();}
+    (data.substitutions||[]).forEach(addSub);button('交代を追加',()=>{addSub();syncPoints();});
     el('h3','得点・アシスト記録');const goalsRoot=el('div');const goals=[];
     function addGoalRow(g={}){const row=el('div','',goalsRoot),scorer=select('得点者',options,g.scorerId,row),assist=select('アシスト',options,g.assisterId,row);const item={row,scorer,assist};goals.push(item);button('得点を削除',()=>{goals.splice(goals.indexOf(item),1);row.remove();},row);}
     (data.goalEvents||[]).filter(g=>!g.ownGoal).forEach(addGoalRow);button('得点を追加',()=>addGoalRow());
     el('h3','選手別ポイント・主観評価');const pointsRoot=el('div');const points=new Map();
-    function syncPoints(){const ids=new Set([...starters,...bench].map(n=>n.value).filter(Boolean));for(const [id,p] of points){p.row.hidden=!ids.has(id);p.fields.forEach(n=>n.disabled=!ids.has(id));}for(const id of ids){if(points.has(id))continue;const p=pool.get(id),old=(data.players||[]).find(x=>x.playerId===id)||{},r=(draft.ratings||[]).find(x=>x.playerId===id);const row=el('fieldset','',pointsRoot);el('legend',`${p.jerseyNumber} ${p.name}`,row);const fields=['attack','defense','mistakes'].map((k,i)=>field(['攻撃','守備','ミス'][i],old[k]||0,'number',row));const rating=select('主観評価',[['','未入力'],['none','評価なし'],...Array.from({length:5},(_,i)=>[String(i+1),String(i+1)])],draft.ratingDraft?.[id]??(r?.ratingNone?'none':r?.rating??''),row);points.set(id,{row,fields,rating});}}
-    [...starters,...bench].forEach(n=>n.onchange=syncPoints);syncPoints();
+    function syncPoints(){const ids=new Set([...starters,...bench].map(n=>n.value).filter(Boolean));for(const [id,p] of points){p.row.hidden=!ids.has(id);}for(const id of ids){if(points.has(id))continue;const p=pool.get(id),old=(data.players||[]).find(x=>x.playerId===id)||{},r=(draft.ratings||[]).find(x=>x.playerId===id);const row=el('fieldset','',pointsRoot);el('legend',`${p.jerseyNumber} ${p.name}`,row);const fields=['attack','defense','mistakes'].map((k,i)=>field(['攻撃','守備','ミス'][i],old[k]||0,'number',row));const rating=select('主観評価',[['','未入力'],['none','評価なし'],...Array.from({length:5},(_,i)=>[String(i+1),String(i+1)])],draft.ratingDraft?.[id]??(r?.ratingNone?'none':r?.rating??''),row);points.set(id,{row,fields,rating});} const appeared=new Set(starters.map(n=>n.value).filter(Boolean)), onPitch=new Set(appeared), benchIds=new Set(bench.map(n=>n.value).filter(Boolean)); for(const sub of subs){const out=sub.out.value,inn=sub.inn.value;if(onPitch.has(out)&&benchIds.has(inn)&&!appeared.has(inn)){onPitch.delete(out);onPitch.add(inn);appeared.add(inn);}} for(const [id,p] of points){const enabled=ids.has(id)&&appeared.has(id);p.rating.disabled=!enabled;p.fields.forEach(n=>n.disabled=!enabled);p.row.hidden=!enabled;}}
+    function syncBench(){const used=new Set(starters.map(n=>n.value).filter(Boolean));for(const n of bench){const value=n.value;n.replaceChildren(...options.filter(([id])=>!used.has(id)).map(([id,label])=>new Option(label,id)));n.value=used.has(value)?'':value;}syncPoints();refreshPitch();}
+    starters.forEach(n=>n.onchange=syncBench);bench.forEach(n=>n.onchange=syncPoints);syncBench();
     let result=null;dlg.addEventListener('close',()=>{dlg.remove();resolve(result);},{once:true});button('キャンセル',()=>dlg.close());const submit=el('button','修正内容を確認して保存');submit.type='submit';
     form.onsubmit=e=>{e.preventDefault();const fail=m=>alert(m);const a=starters.map(n=>n.value),b=bench.map(n=>n.value).filter(Boolean),ids=[...a,...b];if(a.some(x=>!x)||new Set(ids).size!==ids.length)return fail('スタメン11人と重複のないメンバーを指定してください。');if(!opponent.value.trim()||!stage.value)return fail('試合情報を入力してください。');
       const snapshot=id=>{const p=pool.get(id);return {playerId:id,name:p.name,jerseyNumber:p.jerseyNumber,position:p.position};};
       const players=ids.map((id,i)=>({...snapshot(id),isStarter:i<11,onPitch:i<11,substitutedOff:false,status:i<11?'出場':'未出場',goals:0,assists:0,attack:0,defense:0,mistakes:0}));const map=new Map(players.map(p=>[p.playerId,p]));const substitutions=[];
       for(const s of subs){const o=map.get(s.out.value),n=map.get(s.inn.value);if(!o?.onPitch||!n||n.status!=='未出場')return fail('交代記録と出場状況が矛盾しています。');o.onPitch=false;o.substitutedOff=true;n.onPitch=true;n.status='途中出場';substitutions.push({playerOutId:o.playerId,playerOutName:o.name,playerInId:n.playerId,playerInName:n.name});}
       const goalEvents=[];for(const g of goals){const s=map.get(g.scorer.value),a=map.get(g.assist.value);if(!s||s.status==='未出場'||(g.assist.value&&(!a||a===s||a.status==='未出場')))return fail('得点者・アシストは出場選手から重複なく選択してください。');s.goals++;if(a)a.assists++;goalEvents.push({id:crypto.randomUUID(),scorerId:s.playerId,scorerName:s.name,assisterId:a?.playerId||null,assisterName:a?.name||'',ownGoal:false});}
-      const ratingDraft={};for(const p of players){const f=points.get(p.playerId),v=f.fields.map(n=>n.valueAsNumber),r=f.rating.value;if(p.status==='未出場'){if(v.some(Boolean)||r)return fail(`${p.name} は未出場です。ポイントと評価を解除してください。`);continue;}[p.attack,p.defense,p.mistakes]=v;if(r)ratingDraft[p.playerId]=r==='none'?'none':Number(r);else if(source.status==='試合終了')return fail(`${p.name} の評価を入力してください。`);}
+      const ratingDraft={};for(const p of players){const f=points.get(p.playerId),v=f.fields.map(n=>n.valueAsNumber),r=f.rating.value;if(p.status==='未出場')continue;[p.attack,p.defense,p.mistakes]=v;if(r)ratingDraft[p.playerId]=r==='none'?'none':Number(r);else if(source.status==='試合終了')return fail(`${p.name} の評価を入力してください。`);}
       if(goalEvents.length!==own.valueAsNumber&&!confirm(`チーム得点 ${own.value} と個人得点 ${goalEvents.length} が一致しません。このまま続けますか？`))return;
       if(!confirm('修正内容を保存しますか？'))return;
-      if(layout)coordinateFields.forEach(([x,y],i)=>{layout.positions[i].x=x.valueAsNumber;layout.positions[i].y=y.valueAsNumber;});
       Object.assign(draft,{season:season.value,competition:comp.value,stage:stage.value,opponent:opponent.value.trim(),score:{own:own.valueAsNumber,opponent:away.valueAsNumber},formation:layout,starters:a.map((id,i)=>({...snapshot(id),formationSlot:i})),bench:b.map(snapshot)});
       Object.assign(data,{competition:draft.competition,stage:draft.stage,opponent:draft.opponent,players,substitutions,goalEvents:[...goalEvents,...(data.goalEvents||[]).filter(g=>g.ownGoal)],opponentGoals:Math.max(0,draft.score.opponent-(data.goalEvents||[]).filter(g=>g.ownGoal).length)});
       draft.ratingDraft=ratingDraft;if(source.status==='試合終了'){draft.ratings=getAppearedPlayers(draft).map(p=>{const r=ratingDraft[p.playerId];return {...snapshot(p.playerId),status:p.status,rating:r==='none'?null:r,ratingNone:r==='none',ratingBreakdown:r==='none'?null:calculateRating(draft,p,r)};});delete draft.ratingDraft;}result=draft;dlg.close();};
@@ -3635,4 +3647,4 @@ function editMatchRecord(source, live = null) {
   });
 }
 async function editSavedMatch(match){if(document.getElementById('record-editor'))return;const edited=await editMatchRecord(match);if(!edited)return;const old=clone(match);Object.assign(match,edited);try{await saveState();}catch(e){Object.keys(match).forEach(k=>delete match[k]);Object.assign(match,old);alert('保存に失敗しました。');return;}renderSavedMatches();renderRanking();if(match.status==='試合終了')renderMatchDetail(match);else renderRatingPanel(match);}
-function appendRecordEditButton(root,match){const b=document.createElement('button');b.type='button';b.className='secondary wide';b.textContent='試合記録を編集';b.onclick=()=>editSavedMatch(match);root.append(b);}
+function appendRecordEditButton(root,match){if(match.status!=='試合終了')return;const b=document.createElement('button');b.type='button';b.className='secondary wide';b.textContent='試合記録を編集';b.onclick=()=>editSavedMatch(match);root.append(b);}
