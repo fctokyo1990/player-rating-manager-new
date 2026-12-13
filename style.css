@@ -32,3 +32,8 @@ input,select{display:block;width:100%;margin-top:6px;border:1px solid #cbd7cd;ba
 .warning-text{color:#a15b12}
 footer{max-width:760px;margin:0 auto;padding:10px 18px 24px;color:#87928a;font-size:10px;line-height:1.6}
 @media(min-width:600px){main{padding:20px}.tab{font-size:14px}.player-row{padding:14px 16px}}
+
+/* Safari viewport and safe-area support */
+.season-input-row select{flex:1;min-width:0;margin:0}
+#record-editor{width:min(94vw,650px);max-height:calc(100vh - 100px);max-height:calc(100dvh - 100px - env(safe-area-inset-bottom));margin:auto;overflow-y:auto;overscroll-behavior:contain;padding:16px 16px calc(40px + env(safe-area-inset-bottom));border:1px solid #ccc;border-radius:12px;box-sizing:border-box}
+#record-editor form>button:last-child{margin-bottom:16px;background:#166534;color:white;min-height:44px}
