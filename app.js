@@ -39,6 +39,22 @@ let state = {
 
 
 const $ = id => document.getElementById(id);
+const seasonKey = value => { const t=String(value??'').trim(); const m=t.match(/^(?:シーズン\s*)?(\d+)(?:年目|シーズン目)?$/); return m && +m[1]>=1 && +m[1]<=50 ? String(+m[1]) : t; };
+const seasonOptions = () => Array.from({length:50},(_,i)=>[String(i+1),String(i+1)]);
+const seasonLabel = v => v || '未設定';
+let historyScope=null, rankingScope=null;
+function seasonPicker(value, change, all=false) {
+ const label=document.createElement('label'); label.textContent='対象シーズン';
+ const select=document.createElement('select'); const opts=seasonOptions();
+ const extras=new Set(state.matches.map(m=>seasonKey(m.season)).filter(v=>!opts.some(([id])=>id===v)));
+ if(!opts.some(([id])=>id===value)&&value!=='__all') extras.add(value);
+ if(all) select.add(new Option('通算','__all'));
+ opts.forEach(([id,t])=>select.add(new Option(t,id)));
+ extras.forEach(v=>select.add(new Option(seasonLabel(v),v)));
+ select.value=value; select.onchange=()=>change(select.value); label.append(select); return label;
+}
+function syncCurrentSeason(){const n=$('current-season');if(!n)return;const v=seasonKey(state.settings.season);n.replaceChildren(new Option('選択してください',''),...seasonOptions().map(([id,t])=>new Option(t,id)));if(v&&!seasonOptions().some(([id])=>id===v))n.add(new Option(v+'（旧データ）',v));n.value=v;}
+
 
 
 
@@ -286,9 +302,7 @@ function injectPlayerManagementUI() {
 
       <div class="season-input-row">
 
-        <input id="current-season" type="text" maxlength="30"
-
-          placeholder="例：1年目">
+        <select id="current-season"></select>
 
         <button id="save-season" type="button" class="secondary">保存</button>
 
@@ -308,7 +322,7 @@ function injectPlayerManagementUI() {
 
 
 
-  $('current-season').value = state.settings.season || '';
+  syncCurrentSeason();
 
   $('save-season').addEventListener('click', saveSeason);
 
@@ -454,17 +468,18 @@ async function saveSeason() {
 
   const season = $('current-season').value.trim();
 
-  if (!season) {
+  if (!seasonOptions().some(([id])=>id===season)) {
 
-    alert('シーズンを入力してください。');
+    alert('1～50のシーズンを選択してください。');
 
     return;
 
   }
 
   state.settings.season = season;
-
+  historyScope=null; rankingScope=null;
   await saveState();
+  renderSavedMatches(); renderRanking();
 
   alert(`現在のシーズンを「${season}」に設定しました。`);
 
@@ -580,7 +595,7 @@ function renderPlayers(status = currentStatus()) {
 
       ...new Set(players.map(player =>
 
-        player.departureSeason || 'シーズン未設定'
+        seasonKey(player.departureSeason) || 'シーズン未設定'
 
       ))
 
@@ -604,7 +619,7 @@ function renderPlayers(status = currentStatus()) {
 
         .filter(player =>
 
-          (player.departureSeason || 'シーズン未設定') === season
+          (seasonKey(player.departureSeason) || 'シーズン未設定') === season
 
         )
 
@@ -892,37 +907,8 @@ async function retirePlayer(id) {
 
 
 
-  let season = state.settings.season || '';
-
-
-
-  if (!season) {
-
-    season = prompt('退団・引退したシーズンを入力してください。\n例：1年目');
-
-    if (season === null) return;
-
-    season = season.trim();
-
-
-
-    if (!season) {
-
-      alert('シーズンを入力してください。');
-
-      return;
-
-    }
-
-
-
-    state.settings.season = season;
-
-    $('current-season').value = season;
-
-  }
-
-
+  const season=seasonKey(state.settings.season);
+  if(!seasonOptions().some(([id])=>id===season)){alert('現在のシーズンを1～50から設定してください。');return;}
 
   if (!confirm(
 
@@ -1419,6 +1405,7 @@ function addBenchSlot(selectedId = '') {
 }
 
 function updateMatchStages(selectedStage = '') {
+  if(!seasonOptions().some(([id])=>id===seasonKey(state.settings.season))){alert('選手管理で現在のシーズンを1～50から設定してください。');return;}
   const competition = $('match-competition').value;
   const stageSelect = $('match-stage');
   stageSelect.innerHTML = '';
@@ -1622,7 +1609,7 @@ function calculateRating(match, player, subjective) {
   const [g,a,at,d,m,c] = RATING_WEIGHTS[player.position];
   const count = key => Math.max(0, Number(player[key]) || 0);
   const cleanSheet = match.score?.opponent === 0 ? c : 0;
-  const automatic = Math.min(10, Math.max(1, 5 + count('goals')*g +
+  const automatic = Math.min(10, Math.max(1, (match.ratingBase === 5.5 ? 5.5 : 5) + count('goals')*g +
     count('assists')*a + count('attack')*at + count('defense')*d -
     count('mistakes')*m + cleanSheet));
   const valid = Number.isInteger(subjective) && subjective >= 1 && subjective <= 5;
@@ -2597,8 +2584,11 @@ function renderSavedMatches() {
   const heading = document.createElement('h3');
   heading.textContent = '保存済みの試合';
   root.appendChild(heading);
+  const scope=historyScope??seasonKey(state.settings.season);
+  root.append(seasonPicker(scope,v=>{historyScope=v;$('post-match-panel').classList.add('hidden');renderSavedMatches();}));
+  const visibleMatches=state.matches.filter(m=>seasonKey(m.season)===scope || m.status!=='試合終了');
 
-  if (!state.matches.length) {
+  if (!visibleMatches.length) {
     const empty = document.createElement('p');
     empty.className = 'empty-state';
     empty.textContent = 'まだ試合が登録されていません。';
@@ -2606,7 +2596,7 @@ function renderSavedMatches() {
     return;
   }
 
-  [...state.matches]
+  [...visibleMatches]
     .sort((a, b) =>
       new Date(b.createdAt || 0) - new Date(a.createdAt || 0)
     )
@@ -2615,7 +2605,7 @@ function renderSavedMatches() {
       panel.className = 'panel';
 
       const title = document.createElement('strong');
-      title.textContent = `${match.competition}　${match.stage}`;
+      title.textContent = `シーズン ${seasonLabel(seasonKey(match.season))}　${match.competition}　${match.stage}`;
 
       const opponent = document.createElement('p');
       opponent.textContent = `対戦相手：${match.opponent}`;
@@ -2720,7 +2710,8 @@ async function saveMatch() {
 
   const match = {
     id: crypto.randomUUID(),
-    season: state.settings.season || '',
+    season: seasonKey(state.settings.season),
+    ratingBase: 5.5,
     competition,
     stage,
     opponent,
@@ -2830,7 +2821,7 @@ function injectRankingUI() {
         border-radius:12px;padding:12px;margin:12px 0;
       }
       .ranking-tabs {
-        display:grid;grid-template-columns:repeat(3,1fr);
+        display:grid;grid-template-columns:repeat(4,1fr);
         gap:5px;background:#e7eee8;padding:5px;border-radius:10px;
         margin:12px 0;
       }
@@ -2937,9 +2928,9 @@ function addStatsValue(target, source) {
   target.mistakes += Number(source.mistakes) || 0;
 }
 
-function getPlayerStatistics() {
+function getPlayerStatistics(scope="__all") {
   const result = new Map();
-  const confirmedMatches = getConfirmedMatches();
+  const confirmedMatches = getConfirmedMatches().filter(m=>scope==="__all" || seasonKey(m.season)===scope);
 
   confirmedMatches.forEach(match => {
     const livePlayers = match.liveData?.players || [];
@@ -3025,6 +3016,7 @@ function getPlayerStatistics() {
       }
 
       stats.matches.push({
+        season: seasonKey(match.season),
         matchId: match.id,
         date: match.finishedAt || match.createdAt || '',
         competition: match.competition || '大会未設定',
@@ -3067,13 +3059,15 @@ function renderRanking() {
 
   root.innerHTML = '';
 
-  const statsMap = getPlayerStatistics();
+  const scope=rankingScope??seasonKey(state.settings.season);
+  const statsMap = getPlayerStatistics(scope);
   const allStats = [...statsMap.values()];
 
   const heading = document.createElement('div');
   heading.className = 'ranking-heading';
   heading.textContent = '個人成績・ランキング';
   root.appendChild(heading);
+  root.append(seasonPicker(scope,v=>{rankingScope=v;renderRanking();},true));
 
   const note = document.createElement('p');
   note.className = 'ranking-filter-note';
@@ -3093,7 +3087,7 @@ function renderRanking() {
   const categories = [
     { key: 'average', label: '平均評価（10点満点）' },
     { key: 'goals', label: '得点' },
-    { key: 'assists', label: 'アシスト' }
+    { key: 'assists', label: 'アシスト' }, {key:'appearances',label:'出場数'}
   ];
 
   let selectedCategory = 'average';
@@ -3124,6 +3118,8 @@ function renderRanking() {
         b.appearances - a.appearances ||
         a.jerseyNumber - b.jerseyNumber
       );
+    } else if(selectedCategory==='appearances'){
+      sorted.sort((a,b)=>b.appearances-a.appearances||a.jerseyNumber-b.jerseyNumber);
     } else {
       sorted = sorted.sort((a, b) =>
         b.assists - a.assists ||
@@ -3169,12 +3165,13 @@ function renderRanking() {
         value.textContent = formatAverage(averageRating(stats));
       } else if (selectedCategory === 'goals') {
         value.textContent = `${stats.goals}点`;
+      } else if(selectedCategory==='appearances'){value.textContent=`${stats.appearances}試合`;
       } else {
         value.textContent = `${stats.assists}回`;
       }
 
       row.append(rank, player, value);
-      row.addEventListener('click', () => openPlayerStatistics(stats.playerId));
+      row.addEventListener('click', () => openPlayerStatistics(stats.playerId,scope));
       list.appendChild(row);
     });
   }
@@ -3224,15 +3221,10 @@ function renderRanking() {
   root.appendChild(totalsSection);
 }
 
-function openPlayerStatistics(playerId) {
-  const stats = getPlayerStatistics().get(playerId);
-
-  if (!stats) {
-    alert('この選手の集計データが見つかりません。');
-    return;
-  }
-
-  renderPlayerStatistics(stats);
+function openPlayerStatistics(playerId,scope=rankingScope??seasonKey(state.settings.season)) {
+ const career=getPlayerStatistics().get(playerId); if(!career)return;
+ const stats=getPlayerStatistics(scope).get(playerId)||createEmptyStats(playerId,career.name,career.jerseyNumber,career.position);
+ renderPlayerStatistics(stats,scope);
 }
 
 function createStatBox(label, value) {
@@ -3251,7 +3243,7 @@ function createStatBox(label, value) {
   return box;
 }
 
-function renderPlayerStatistics(stats) {
+function renderPlayerStatistics(stats,scope) {
   const root = $('ranking-content');
   root.innerHTML = '';
 
@@ -3261,6 +3253,7 @@ function renderPlayerStatistics(stats) {
   back.textContent = 'ランキングに戻る';
   back.addEventListener('click', renderRanking);
   root.appendChild(back);
+  root.append(seasonPicker(scope,v=>openPlayerStatistics(stats.playerId,v),true));
 
   const header = document.createElement('div');
   header.className = 'player-detail-header';
@@ -3280,7 +3273,7 @@ function renderPlayerStatistics(stats) {
   summary.className = 'ranking-section';
 
   const summaryHeading = document.createElement('h3');
-  summaryHeading.textContent = '通算成績';
+  summaryHeading.textContent = scope==='__all'?'通算成績':`シーズン ${seasonLabel(scope)} の成績`;
   summary.appendChild(summaryHeading);
 
   const grid = document.createElement('div');
@@ -3362,7 +3355,7 @@ function renderPlayerStatistics(stats) {
     const title = document.createElement('div');
     title.className = 'player-detail-match-title';
     title.textContent =
-      `${item.competition} ${item.stage} ／ ${item.opponent}`;
+      `シーズン ${seasonLabel(item.season)} ／ ${item.competition} ${item.stage} ／ ${item.opponent}`;
 
     const score = document.createElement('div');
     score.className = 'player-detail-match-meta';
@@ -3483,7 +3476,7 @@ async function importBackup() {
 
     await saveState();
 
-    $('current-season').value = state.settings.season;
+    syncCurrentSeason();
     renderPlayers('在籍中');
     restoreMatchDraft();
     renderSavedMatches();
@@ -3598,7 +3591,7 @@ function editMatchRecord(source, live = null) {
     state.players.filter(p=>p.status!=='削除済み').forEach(p=>pool.set(p.id,{playerId:p.id,name:p.name,jerseyNumber:p.jerseyNumber,position:p.position}));
     [...(draft.starters||[]),...(draft.bench||[]),...(data.players||[])].forEach(p=>pool.set(p.playerId,p));
     const dlg=document.createElement('dialog'); dlg.id='record-editor';
-    dlg.style.cssText='width:min(94vw,650px);max-height:90vh;overflow:auto;padding:16px;border:1px solid #ccc;border-radius:12px;box-sizing:border-box';
+    dlg.className='record-editor-safe';
     const form=document.createElement('form'); form.style.cssText='display:grid;gap:10px'; dlg.append(form);
     const el=(tag,text,parent=form)=>{const n=document.createElement(tag);if(text)n.textContent=text;parent.append(n);return n;};
     const field=(label,value,type='text',parent=form)=>{const l=el('label',label,parent),n=el('input','',l);n.type=type;n.value=value??'';n.required=true;if(type==='number'){n.min=0;n.max=999;n.step=1;}return n;};
@@ -3606,7 +3599,7 @@ function editMatchRecord(source, live = null) {
     const button=(label,fn,parent=form)=>{const b=el('button',label,parent);b.type='button';b.onclick=fn;return b;};
     const options=[['','未選択'],...[...pool.values()].sort((a,b)=>a.jerseyNumber-b.jerseyNumber).map(p=>[p.playerId,`${p.jerseyNumber} ${p.name} (${p.position})`])];
     el('h3','試合記録の確認・修正');
-    const season=field('シーズン',draft.season||state.settings.season||'');season.required=false;
+    const oldSeason=seasonKey(draft.season);const seasonItems=seasonOptions();if(!seasonItems.some(([id])=>id===oldSeason))seasonItems.unshift([oldSeason,seasonLabel(oldSeason)]);const season=select('シーズン',seasonItems,oldSeason);
     const comp=select('大会',['N1リーグ','N2リーグ','Sリーグ','Fリーグ','ジャパン杯','アジアCT','ワールドCC'].map(x=>[x,x]),draft.competition);
     const stage=select('節・ラウンド',getMatchStages(comp.value).map(x=>[x,x]),draft.stage);comp.onchange=()=>{stage.replaceChildren(...getMatchStages(comp.value).map(x=>new Option(x,x)));};
     const opponent=field('対戦相手',draft.opponent), own=field('自チーム得点',draft.score?.own||0,'number'), away=field('相手得点',draft.score?.opponent||0,'number');
@@ -3646,5 +3639,5 @@ function editMatchRecord(source, live = null) {
     document.body.append(dlg);dlg.showModal();
   });
 }
-async function editSavedMatch(match){if(document.getElementById('record-editor'))return;const edited=await editMatchRecord(match);if(!edited)return;const old=clone(match);Object.assign(match,edited);try{await saveState();}catch(e){Object.keys(match).forEach(k=>delete match[k]);Object.assign(match,old);alert('保存に失敗しました。');return;}renderSavedMatches();renderRanking();if(match.status==='試合終了')renderMatchDetail(match);else renderRatingPanel(match);}
+async function editSavedMatch(match){if(document.getElementById('record-editor'))return;const edited=await editMatchRecord(match);if(!edited)return;const old=clone(match);Object.assign(match,edited);try{await saveState();}catch(e){Object.keys(match).forEach(k=>delete match[k]);Object.assign(match,old);alert('保存に失敗しました。');return;}historyScope=seasonKey(match.season);renderSavedMatches();renderRanking();if(match.status==='試合終了')renderMatchDetail(match);else renderRatingPanel(match);}
 function appendRecordEditButton(root,match){if(match.status!=='試合終了')return;const b=document.createElement('button');b.type='button';b.className='secondary wide';b.textContent='試合記録を編集';b.onclick=()=>editSavedMatch(match);root.append(b);}
