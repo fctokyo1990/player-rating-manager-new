@@ -1680,7 +1680,6 @@ function renderRatingPanel(match) {
   `;
   panel.appendChild(header);
   appendRecordEditButton(panel, match);
-  if(match.status==='試合終了'){const del=document.createElement('button');del.type='button';del.className='danger wide';del.textContent='試合削除';del.onclick=()=>deleteSavedMatch(match);panel.append(del);}
 
   const section = document.createElement('div');
   section.className = 'post-match-section';
@@ -1936,6 +1935,7 @@ function renderMatchDetail(match) {
   `;
   panel.appendChild(header);
   appendRecordEditButton(panel, match);
+  if(match.status==='試合終了'){const del=document.createElement('button');del.type='button';del.className='danger wide';del.textContent='試合削除';del.onclick=()=>deleteSavedMatch(match);panel.append(del);}
 
   const section = document.createElement('div');
   section.className = 'post-match-section';
