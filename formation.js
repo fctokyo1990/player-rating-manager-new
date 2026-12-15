@@ -297,7 +297,7 @@
     const note = document.createElement('p');
     note.className = 'formation-note';
     note.textContent =
-      '選手の位置を指で動かして調整できます。変更後は「配置を保存」を押してください。';
+      '駒をタップしてポジションを変更、ドラッグして位置を調整できます。変更後は「配置を保存」を押してください。';
     section.appendChild(note);
 
     const pitch = document.createElement('div');
@@ -330,27 +330,27 @@
 
       marker.append(number, position);
 
+      marker.dataset.position = player.position;
       marker.addEventListener('pointerdown', event => {
-        dragging = {
-          marker,
-          index,
-          pointerId: event.pointerId
-        };
+        if(dragging)return;
+        dragging={marker,index,pointerId:event.pointerId,x:event.clientX,y:event.clientY,moved:false};
         marker.setPointerCapture(event.pointerId);
       });
-
       marker.addEventListener('pointermove', event => {
-        if (!dragging || dragging.marker !== marker) return;
-        moveMarker(event, pitch, marker, formation, index);
+        if(!dragging||dragging.marker!==marker||dragging.pointerId!==event.pointerId)return;
+        if(Math.hypot(event.clientX-dragging.x,event.clientY-dragging.y)>8)dragging.moved=true;
+        if(dragging.moved)moveMarker(event,pitch,marker,formation,index);
       });
-
-      marker.addEventListener('pointerup', () => {
-        dragging = null;
+      marker.addEventListener('pointerup', event => {
+        if(!dragging||dragging.marker!==marker||dragging.pointerId!==event.pointerId)return;
+        const moved=dragging.moved||Math.hypot(event.clientX-dragging.x,event.clientY-dragging.y)>8;dragging=null;
+        if(moved)return;
+        const dlg=document.createElement('dialog');dlg.className='formation-position-dialog';
+        const h=document.createElement('h3');h.textContent='ポジションを変更';dlg.append(h);
+        for(const p of ['FW','MF','DF','GK']){const b=button(p,()=>{player.position=p;position.textContent=p;marker.dataset.position=p;dlg.close();});dlg.append(b);}
+        dlg.append(button('キャンセル',()=>dlg.close()));dlg.addEventListener('close',()=>dlg.remove(),{once:true});document.body.append(dlg);dlg.showModal();
       });
-
-      marker.addEventListener('pointercancel', () => {
-        dragging = null;
-      });
+      marker.addEventListener('pointercancel', event => {if(dragging?.pointerId===event.pointerId)dragging=null;});
 
       pitch.appendChild(marker);
     });
