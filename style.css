@@ -37,3 +37,13 @@ footer{max-width:760px;margin:0 auto;padding:10px 18px 24px;color:#87928a;font-s
 .season-input-row select{flex:1;min-width:0;margin:0}
 #record-editor{width:min(94vw,650px);max-height:calc(100vh - 100px);max-height:calc(100dvh - 100px - env(safe-area-inset-bottom));margin:auto;overflow-y:auto;overscroll-behavior:contain;padding:16px 16px calc(40px + env(safe-area-inset-bottom));border:1px solid #ccc;border-radius:12px;box-sizing:border-box}
 #record-editor form>button:last-child{margin-bottom:16px;background:#166534;color:white;min-height:44px}
+
+.tabs{z-index:100}
+.formation-pitch{isolation:isolate;z-index:0}
+.ranking-scope-tabs{grid-template-columns:repeat(2,1fr)!important}
+.formation-position-dialog{border:1px solid #cbd7cd;border-radius:14px;max-width:90vw;padding:20px}
+.formation-position-dialog button{margin:4px;min-height:44px}
+.formation-player[data-position="FW"]{background:#b91c1c;color:white}
+.formation-player[data-position="MF"]{background:#1d4ed8;color:white}
+.formation-player[data-position="DF"]{background:#a16207;color:white}
+.formation-player[data-position="GK"]{background:#475569;color:white}
