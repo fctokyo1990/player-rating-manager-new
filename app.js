@@ -42,7 +42,7 @@ const $ = id => document.getElementById(id);
 const seasonKey = value => { const t=String(value??'').trim(); const m=t.match(/^(?:シーズン\s*)?(\d+)(?:年目|シーズン目)?$/); return m && +m[1]>=1 && +m[1]<=50 ? String(+m[1]) : t; };
 const seasonOptions = () => Array.from({length:50},(_,i)=>[String(i+1),String(i+1)]);
 const seasonLabel = v => v || '未設定';
-let historyScope=null, rankingScope=null;
+let historyScope=null, rankingScope=null, lastRankingSeason=null;
 function seasonPicker(value, change, all=false) {
  const label=document.createElement('label'); label.textContent='対象シーズン';
  const select=document.createElement('select'); const opts=seasonOptions();
@@ -477,7 +477,7 @@ async function saveSeason() {
   }
 
   state.settings.season = season;
-  historyScope=null; rankingScope=null;
+  historyScope=null; rankingScope=null; lastRankingSeason=null;
   await saveState();
   renderSavedMatches(); renderRanking();
 
@@ -1386,7 +1386,8 @@ function addBenchSlot(selectedId = '') {
   const row = document.createElement('div');
   row.className = 'match-player-row match-bench-row';
 
-  const select = createPlayerSelect(selectedId);
+  const selections=getMatchSelections();
+  const select = createPlayerSelect(selectedId,[...selections.starters,...selections.bench].filter(Boolean));
   select.addEventListener('change', onMatchPlayerChange);
 
   const remove = document.createElement('button');
@@ -1679,6 +1680,7 @@ function renderRatingPanel(match) {
   `;
   panel.appendChild(header);
   appendRecordEditButton(panel, match);
+  if(match.status==='試合終了'){const del=document.createElement('button');del.type='button';del.className='danger wide';del.textContent='試合削除';del.onclick=()=>deleteSavedMatch(match);panel.append(del);}
 
   const section = document.createElement('div');
   section.className = 'post-match-section';
@@ -2762,6 +2764,7 @@ function initMatchModule() {
 
   $('match-add-bench').addEventListener('click', () => {
     addBenchSlot();
+    refreshMatchSelects();
     saveMatchDraft();
   });
 
@@ -3067,7 +3070,9 @@ function renderRanking() {
   heading.className = 'ranking-heading';
   heading.textContent = '個人成績・ランキング';
   root.appendChild(heading);
-  root.append(seasonPicker(scope,v=>{rankingScope=v;renderRanking();},true));
+  const scopeTabs=document.createElement('div');scopeTabs.className='ranking-tabs ranking-scope-tabs';
+  for(const [label,isAll] of [['シーズン別',false],['通算',true]]){const b=document.createElement('button');b.type='button';b.textContent=label;b.classList.toggle('active',(scope==='__all')===isAll);b.onclick=()=>{if(scope!=='__all')lastRankingSeason=scope;rankingScope=isAll?'__all':lastRankingSeason??seasonKey(state.settings.season);renderRanking();};scopeTabs.append(b);}root.append(scopeTabs);
+  if(scope!=='__all')root.append(seasonPicker(scope,v=>{lastRankingSeason=v;rankingScope=v;renderRanking();}));
 
   const note = document.createElement('p');
   note.className = 'ranking-filter-note';
@@ -3618,12 +3623,15 @@ function editMatchRecord(source, live = null) {
     function addSub(s={}){const row=el('div','',subsRoot),out=select('OUT',options,s.playerOutId,row),inn=select('IN',options,s.playerInId,row);const item={row,out,inn};subs.push(item);button('交代を削除',()=>{subs.splice(subs.indexOf(item),1);row.remove();syncPoints();},row);out.onchange=inn.onchange=()=>syncPoints();}
     (data.substitutions||[]).forEach(addSub);button('交代を追加',()=>{addSub();syncPoints();});
     el('h3','得点・アシスト記録');const goalsRoot=el('div');const goals=[];
-    function addGoalRow(g={}){const row=el('div','',goalsRoot),scorer=select('得点者',options,g.scorerId,row),assist=select('アシスト',options,g.assisterId,row);const item={row,scorer,assist};goals.push(item);button('得点を削除',()=>{goals.splice(goals.indexOf(item),1);row.remove();},row);}
-    (data.goalEvents||[]).filter(g=>!g.ownGoal).forEach(addGoalRow);button('得点を追加',()=>addGoalRow());
+    function goalOptions(){const a=new Set(starters.map(n=>n.value)),b=new Set(bench.map(n=>n.value));const group=id=>a.has(id)?0:b.has(id)?1:2;return [['','未選択'],...[...pool.values()].sort((x,y)=>group(x.playerId)-group(y.playerId)||POSITIONS.indexOf(x.position)-POSITIONS.indexOf(y.position)||x.jerseyNumber-y.jerseyNumber).map(p=>[p.playerId,`${['スタメン','ベンチ','ベンチ外'][group(p.playerId)]}：${p.jerseyNumber} ${p.name} (${p.position})`])];}
+    function refreshGoalOptions(){for(const g of goals)for(const n of [g.scorer,g.assist]){const v=n.value;n.replaceChildren(...goalOptions().map(([id,label])=>new Option(label,id)));n.value=v;}}
+    function adjustOwn(delta){own.value=Math.max(0,(Number(own.value)||0)+delta);}
+    function addGoalRow(g={}){const row=el('div','',goalsRoot),scorer=select('得点者',goalOptions(),g.scorerId,row),assist=select('アシスト',goalOptions(),g.assisterId,row);const item={row,scorer,assist};goals.push(item);button('得点を削除',()=>{goals.splice(goals.indexOf(item),1);row.remove();adjustOwn(-1);},row);}
+    (data.goalEvents||[]).filter(g=>!g.ownGoal).forEach(addGoalRow);button('得点を追加',()=>{addGoalRow();adjustOwn(1);});
     el('h3','選手別ポイント・主観評価');const pointsRoot=el('div');const points=new Map();
     function syncPoints(){const ids=new Set([...starters,...bench].map(n=>n.value).filter(Boolean));for(const [id,p] of points){p.row.hidden=!ids.has(id);}for(const id of ids){if(points.has(id))continue;const p=pool.get(id),old=(data.players||[]).find(x=>x.playerId===id)||{},r=(draft.ratings||[]).find(x=>x.playerId===id);const row=el('fieldset','',pointsRoot);el('legend',`${p.jerseyNumber} ${p.name}`,row);const fields=['attack','defense','mistakes'].map((k,i)=>field(['攻撃','守備','ミス'][i],old[k]||0,'number',row));const rating=select('主観評価',[['','未入力'],['none','評価なし'],...Array.from({length:5},(_,i)=>[String(i+1),String(i+1)])],draft.ratingDraft?.[id]??(r?.ratingNone?'none':r?.rating??''),row);points.set(id,{row,fields,rating});} const appeared=new Set(starters.map(n=>n.value).filter(Boolean)), onPitch=new Set(appeared), benchIds=new Set(bench.map(n=>n.value).filter(Boolean)); for(const sub of subs){const out=sub.out.value,inn=sub.inn.value;if(onPitch.has(out)&&benchIds.has(inn)&&!appeared.has(inn)){onPitch.delete(out);onPitch.add(inn);appeared.add(inn);}} for(const [id,p] of points){const enabled=ids.has(id)&&appeared.has(id);p.rating.disabled=!enabled;p.fields.forEach(n=>n.disabled=!enabled);p.row.hidden=!enabled;}}
-    function syncBench(){const used=new Set(starters.map(n=>n.value).filter(Boolean));for(const n of bench){const value=n.value;n.replaceChildren(...options.filter(([id])=>!used.has(id)).map(([id,label])=>new Option(label,id)));n.value=used.has(value)?'':value;}syncPoints();refreshPitch();}
-    starters.forEach(n=>n.onchange=syncBench);bench.forEach(n=>n.onchange=syncPoints);syncBench();
+    function syncBench(){const used=new Set(starters.map(n=>n.value).filter(Boolean));for(const n of bench){const value=n.value;const others=new Set(bench.filter(x=>x!==n).map(x=>x.value).filter(Boolean));n.replaceChildren(...options.filter(([id])=>!id||(!used.has(id)&&(!others.has(id)||id===value))).map(([id,label])=>new Option(label,id)));n.value=used.has(value)?'':value;}syncPoints();refreshPitch();}
+    starters.forEach(n=>n.onchange=()=>{syncBench();refreshGoalOptions();});bench.forEach(n=>n.onchange=()=>{syncBench();refreshGoalOptions();});syncBench();
     let result=null;dlg.addEventListener('close',()=>{dlg.remove();resolve(result);},{once:true});button('キャンセル',()=>dlg.close());const submit=el('button','修正内容を確認して保存');submit.type='submit';
     form.onsubmit=e=>{e.preventDefault();const fail=m=>alert(m);const a=starters.map(n=>n.value),b=bench.map(n=>n.value).filter(Boolean),ids=[...a,...b];if(a.some(x=>!x)||new Set(ids).size!==ids.length)return fail('スタメン11人と重複のないメンバーを指定してください。');if(!opponent.value.trim()||!stage.value)return fail('試合情報を入力してください。');
       const snapshot=id=>{const p=pool.get(id);return {playerId:id,name:p.name,jerseyNumber:p.jerseyNumber,position:p.position};};
@@ -3641,3 +3649,11 @@ function editMatchRecord(source, live = null) {
 }
 async function editSavedMatch(match){if(document.getElementById('record-editor'))return;const edited=await editMatchRecord(match);if(!edited)return;const old=clone(match);Object.assign(match,edited);try{await saveState();}catch(e){Object.keys(match).forEach(k=>delete match[k]);Object.assign(match,old);alert('保存に失敗しました。');return;}historyScope=seasonKey(match.season);renderSavedMatches();renderRanking();if(match.status==='試合終了')renderMatchDetail(match);else renderRatingPanel(match);}
 function appendRecordEditButton(root,match){if(match.status!=='試合終了')return;const b=document.createElement('button');b.type='button';b.className='secondary wide';b.textContent='試合記録を編集';b.onclick=()=>editSavedMatch(match);root.append(b);}
+
+async function deleteSavedMatch(match){
+ if(match.status!=='試合終了'||!state.matches.includes(match))return;
+ if(!confirm(`シーズン ${seasonLabel(seasonKey(match.season))} ${match.competition} ${match.stage} の試合を削除しますか？ 成績からも除外されます。`))return;
+ const old=state.matches;state.matches=old.filter(m=>m.id!==match.id);
+ try{await saveState();}catch(e){state.matches=old;alert('削除に失敗しました。');return;}
+ $('post-match-panel').classList.add('hidden');$('post-match-panel').replaceChildren();renderSavedMatches();renderRanking();
+}
