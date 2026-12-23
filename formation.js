@@ -527,11 +527,11 @@
     const used = new Set(); let missing=0;
     const clean = id => { if(!id) return ''; if(!active.has(id)||used.has(id)){missing++;return '';} used.add(id);return id; };
     const ids=Array.from({length:11},(_,i)=>clean(starters[i]));
-    const subs=bench.slice(0,7).map(clean).filter(Boolean);
+    const subs=Array.from({length:7},(_,i)=>clean(bench[i]));
     renderStarterSlots();
     [...$('match-starters').querySelectorAll('select')].forEach((s,i)=>s.value=ids[i]);
-    $('match-bench').innerHTML=''; subs.forEach(id=>addBenchSlot(id));
-    refreshMatchSelects(); saveMatchDraft(); refreshMatchFormation();
+    renderBenchSlots(subs);
+    saveMatchDraft(); refreshMatchFormation();
     if(missing) alert(`${missing}人は在籍中ではないか重複しているため除外しました。`);
   }
   function autoArrange(ids) {
@@ -541,6 +541,72 @@
       if(j>=0) result[i]=remaining.splice(j,1)[0];
     });
     return result.map(id=>id||remaining.shift()||'');
+  }
+  // 新規保存・上書きで共通の入力検証とスナップショット作成を行う。
+  function capturePatternMembers() {
+    const {starters,bench:slots} = getMatchSelections();
+    const bench = slots.filter(Boolean);
+    if (starters.length !== 11 || starters.some(id => !id)) {
+      alert('スタメン11人を選択してください。');
+      return null;
+    }
+    const ids = [...starters,...bench];
+    const active = new Set(getActivePlayers().map(p => p.id));
+    if (bench.length > 7 || new Set(ids).size !== ids.length || ids.some(id => !active.has(id))) {
+      alert('在籍中の選手を重複なく選択してください。ベンチは最大7人です。');
+      return null;
+    }
+    if (!valid(matchLayout)) {
+      alert('フォーメーションを選択してください。');
+      return null;
+    }
+    return {
+      formation: clone(matchLayout),
+      starters: starters.map(playerId => ({playerId})),
+      bench: bench.map(playerId => ({playerId}))
+    };
+  }
+  let patternSaving = false;
+  async function storePattern(overwrite) {
+    if (patternSaving || state.liveMatch) return;
+    const target = overwrite ? state.lineupPatterns.find(p => p.id === patternId) : null;
+    if (overwrite && !target) {
+      alert('上書きする登録パターンを選択してください。');
+      return;
+    }
+    const members = capturePatternMembers();
+    if (!members) return;
+    let name;
+    if (overwrite) {
+      if (!confirm(`「${target.name}」を現在のフォーメーション・スタメン・ベンチで上書きしますか？\nパターン名と過去の試合記録は変更されません。`)) return;
+    } else {
+      name = prompt('パターン名を入力してください。')?.trim();
+      if (!name) return;
+      if (state.lineupPatterns.some(p => p.name === name)) {
+        alert('同じ名前のパターンがあります。上書きする場合は対象のパターンを選択してください。');
+        return;
+      }
+    }
+    const previousId = patternId;
+    const previous = overwrite ? clone(target) : null;
+    const saved = overwrite ? target : {id:createId(),name};
+    patternSaving = true;
+    Object.assign(saved,members);
+    if (!overwrite) state.lineupPatterns.push(saved);
+    patternId = saved.id;
+    try {
+      await saveState();
+    } catch (error) {
+      if (overwrite) Object.assign(target,previous);
+      else state.lineupPatterns = state.lineupPatterns.filter(p => p.id !== saved.id);
+      patternId = previousId;
+      alert('パターンの保存に失敗しました。もう一度お試しください。');
+      return;
+    } finally {
+      patternSaving = false;
+      refreshMatchFormation();
+    }
+    alert(overwrite ? 'パターンを上書きしました。' : 'パターンを保存しました。');
   }
   function refreshMatchFormation() {
     if (!$('match-starters') || !$('match-setup')) return;
@@ -567,22 +633,32 @@
     });
     const patterns=document.createElement('select');patterns.add(new Option('登録パターンを選択',''));
     (state.lineupPatterns||[]).filter(p=>valid(p.formation)).forEach(p=>patterns.add(new Option(p.name,p.id)));
-    patterns.value=patternId;patterns.addEventListener('change',()=>{patternId=patterns.value;});root.appendChild(patterns);
+    patterns.value=patternId;
+    patternId=patterns.value;
     const controls=document.createElement('div');controls.className='formation-controls';
-    controls.append(button('パターンを保存',async()=>{
-      const m=getMatchSelections();if(m.starters.length!==11||m.starters.some(id=>!id)){alert('スタメン11人を選択してください。');return;}
-      const name=prompt('パターン名を入力してください。')?.trim();if(!name)return;
-      if(state.lineupPatterns.some(p=>p.name===name)){alert('同じ名前のパターンがあります。');return;}
-      const p={id:createId(),name,formation:clone(matchLayout),starters:m.starters.map(playerId=>({playerId})),bench:m.bench.filter(Boolean).map(playerId=>({playerId}))};
-      state.lineupPatterns.push(p);patternId=p.id;await saveState();refreshMatchFormation();
-    }),button('パターンを読み込む',()=>{
+    const saveNew=button('パターンを保存',()=>storePattern(false));
+    const overwrite=button('選択したパターンを上書き',()=>storePattern(true));
+    const load=button('パターンを読み込む',()=>{
+      if(patternSaving)return;
       const p=state.lineupPatterns.find(p=>p.id===patternId);if(!p||!valid(p.formation))return;
       if(!confirm('現在のスタメン・ベンチ・配置を置き換えますか？'))return;
-      matchLayout=clone(p.formation);applyMembers(p.starters.map(x=>x.playerId),p.bench.map(x=>x.playerId));
-    }),button('パターンを削除',async()=>{
+      matchLayout=clone(p.formation);
+      applyMembers((p.starters||[]).map(x=>x?.playerId),(p.bench||[]).map(x=>x?.playerId));
+    });
+    const remove=button('パターンを削除',async()=>{
+      if(patternSaving)return;
       if(!patternId||!confirm('選択したパターンを削除しますか？'))return;
       state.lineupPatterns=state.lineupPatterns.filter(p=>p.id!==patternId);patternId='';await saveState();refreshMatchFormation();
-    }));root.appendChild(controls);
+    });
+    const syncButtons=()=>{
+      saveNew.disabled=patternSaving;
+      overwrite.disabled=load.disabled=remove.disabled=patternSaving||!patternId;
+    };
+    patterns.addEventListener('change',()=>{patternId=patterns.value;syncButtons();});
+    syncButtons();
+    root.appendChild(patterns);
+    controls.append(saveNew,overwrite,load,remove);
+    root.appendChild(controls);
   }
   window.getMatchFormation=()=>valid(matchLayout)?clone(matchLayout):null;
   window.matchSlotPosition=i=>matchLayout?.positions[i]?.position||'';
