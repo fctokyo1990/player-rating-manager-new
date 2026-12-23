@@ -1348,6 +1348,7 @@ function refreshMatchSelects() {
 
   $('match-bench').querySelectorAll('select').forEach((oldSelect, index) => {
     const select = createPlayerSelect(bench[index], selectedIds);
+    select.options[0].textContent = '未選択（空欄可）';
     select.addEventListener('change', onMatchPlayerChange);
     oldSelect.replaceWith(select);
   });
@@ -1375,34 +1376,27 @@ function renderStarterSlots() {
   }
 }
 
-function addBenchSlot(selectedId = '') {
+// ベンチは常に7枠を表示する。空欄は登録人数に含めない。
+function renderBenchSlots(values = []) {
   const root = $('match-bench');
+  root.replaceChildren();
+  const used = new Set(getMatchSelections().starters.filter(Boolean));
+  const active = new Set(getActivePlayers().map(player => player.id));
 
-  if (root.querySelectorAll('select').length >= 7) {
-    alert('ベンチは最大7人までです。');
-    return;
+  for (let i = 0; i < 7; i++) {
+    const candidate = values[i] || '';
+    const selectedId = active.has(candidate) && !used.has(candidate) ? candidate : '';
+    const row = document.createElement('label');
+    row.className = 'match-player-row match-bench-row';
+    row.appendChild(document.createTextNode(`ベンチ ${i + 1}`));
+    const select = createPlayerSelect(selectedId, [...used]);
+    select.options[0].textContent = '未選択（空欄可）';
+    select.addEventListener('change', onMatchPlayerChange);
+    row.appendChild(select);
+    root.appendChild(row);
+    if (selectedId) used.add(selectedId);
   }
-
-  const row = document.createElement('div');
-  row.className = 'match-player-row match-bench-row';
-
-  const selections=getMatchSelections();
-  const select = createPlayerSelect(selectedId,[...selections.starters,...selections.bench].filter(Boolean));
-  select.addEventListener('change', onMatchPlayerChange);
-
-  const remove = document.createElement('button');
-  remove.type = 'button';
-  remove.className = 'small delete';
-  remove.textContent = '削除';
-
-  remove.addEventListener('click', () => {
-    row.remove();
-    refreshMatchSelects();
-    saveMatchDraft();
-  });
-
-  row.append(select, remove);
-  root.appendChild(row);
+  refreshMatchSelects();
 }
 
 function updateMatchStages(selectedStage = '') {
@@ -1455,13 +1449,15 @@ function restoreMatchDraft() {
   const bench = Array.isArray(draft.bench) ? draft.bench : [];
 
   const starterSelects = [...$('match-starters').querySelectorAll('select')];
+  const used = new Set();
   starterSelects.forEach((select, index) => {
-    select.value = starters[index] || '';
+    const id = starters[index] || '';
+    select.value = used.has(id) ? '' : id;
+    if (select.selectedIndex < 0) select.value = '';
+    if (select.value) used.add(select.value);
   });
 
-  $('match-bench').innerHTML = '';
-  bench.slice(0, 7).forEach(playerId => addBenchSlot(playerId));
-  refreshMatchSelects();
+  renderBenchSlots(bench);
   window.restoreMatchFormation?.();
 }
 
@@ -2631,7 +2627,19 @@ function renderSavedMatches() {
         start.type = 'button';
         start.textContent = '試合開始';
         start.addEventListener('click', () => startMatch(match.id));
-        panel.appendChild(start);
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'danger wide';
+        remove.textContent = '試合削除';
+        remove.addEventListener('click', async () => {
+          start.disabled = remove.disabled = true;
+          try {
+            await deleteReadyMatch(match.id);
+          } finally {
+            start.disabled = remove.disabled = false;
+          }
+        });
+        panel.append(start, remove);
       } else if (match.status === '試合終了・評価待ち') {
         const score = document.createElement('p');
         score.textContent =
@@ -2675,6 +2683,11 @@ async function saveMatch() {
   const opponent = $('match-opponent').value.trim();
   const { starters, bench: rawBench } = getMatchSelections();
   const bench = rawBench.filter(Boolean);
+
+  if (bench.length > 7) {
+    alert('ベンチは最大7人までです。');
+    return;
+  }
 
   if (!opponent) {
     alert('対戦相手を入力してください。');
@@ -2738,10 +2751,7 @@ async function saveMatch() {
   try {
     await saveState();
 
-    $('match-opponent').value = '';
-    renderStarterSlots();
-    $('match-bench').innerHTML = '';
-    window.restoreMatchFormation?.();
+    restoreMatchDraft();
     renderSavedMatches();
 
     alert('試合情報を保存しました。');
@@ -2762,11 +2772,12 @@ function initMatchModule() {
   $('match-stage').addEventListener('change', saveMatchDraft);
   $('match-opponent').addEventListener('input', saveMatchDraft);
 
-  $('match-add-bench').addEventListener('click', () => {
-    addBenchSlot();
-    refreshMatchSelects();
-    saveMatchDraft();
-  });
+  // 旧HTMLの追加ボタンは不要。HTMLの差し替えなしで7枠固定に変更する。
+  $('match-add-bench')?.remove();
+  const benchHelp = $('match-bench').previousElementSibling;
+  if (benchHelp?.tagName === 'P') {
+    benchHelp.textContent = 'ベンチは7枠固定です。選手を登録しない枠は空欄のままで構いません。';
+  }
 
   $('match-save').addEventListener('click', saveMatch);
 
@@ -3656,4 +3667,55 @@ async function deleteSavedMatch(match){
  const old=state.matches;state.matches=old.filter(m=>m.id!==match.id);
  try{await saveState();}catch(e){state.matches=old;alert('削除に失敗しました。');return;}
  $('post-match-panel').classList.add('hidden');$('post-match-panel').replaceChildren();renderSavedMatches();renderRanking();
+}
+
+// 試合開始前に限り、保存済みの試合登録を取り消す。
+// 評価済み試合の削除処理とは分け、他の試合や入力中の下書きを守る。
+async function deleteReadyMatch(matchId) {
+  const match = state.matches.find(item => item.id === matchId);
+  if (!match || match.status !== 'メンバー登録済み' || state.liveMatch) return;
+
+  const oldDraft = state.matchDraft;
+  const sameSeason = seasonKey(match.season) === seasonKey(state.settings.season);
+  const hasOtherInput = Boolean(
+    oldDraft?.opponent?.trim() ||
+    oldDraft?.starters?.some(Boolean) ||
+    oldDraft?.bench?.some(Boolean) ||
+    oldDraft?.formation ||
+    (oldDraft && (oldDraft.competition !== match.competition || oldDraft.stage !== match.stage))
+  );
+  const resetDraft = sameSeason && !hasOtherInput;
+  const note = resetDraft
+    ? '対戦相手とメンバーを空欄に戻します。大会・節はそのままです。'
+    : '現在入力中の試合情報やシーズン設定は変更しません。';
+  if (!confirm(
+    `シーズン ${seasonLabel(seasonKey(match.season))} ${match.competition} ${match.stage}\n` +
+    `対戦相手：${match.opponent}\n\n試合開始前の登録を削除しますか？\n${note}\n` +
+    '保存済みフォーメーション・メンバーパターンには影響しません。'
+  )) return;
+
+  const index = state.matches.indexOf(match);
+  state.matches.splice(index, 1);
+  const clearedDraft = resetDraft ? {
+    competition: match.competition,
+    stage: match.stage,
+    opponent: '',
+    starters: [],
+    bench: [],
+    formation: null
+  } : null;
+  if (resetDraft) state.matchDraft = clearedDraft;
+  try {
+    await saveState();
+  } catch (error) {
+    if (!state.matches.some(item => item.id === matchId)) {
+      state.matches.splice(Math.min(index, state.matches.length), 0, match);
+    }
+    if (resetDraft && state.matchDraft === clearedDraft) state.matchDraft = oldDraft;
+    alert('試合の削除に失敗しました。もう一度お試しください。');
+    return;
+  }
+  if (resetDraft && state.matchDraft === clearedDraft) restoreMatchDraft();
+  renderSavedMatches();
+  alert('試合開始前の登録を削除しました。');
 }
